@@ -20,9 +20,17 @@ const CHEST_CONFIG = {
   PICKUP_RADIUS_M: 28     // Радиус подбора
 };
 
+const CHEST_META = {
+  common: { title: "Обычный сундук", chance: "60.5%", xp: 150 },
+  rare: { title: "Редкий сундук", chance: "20%", xp: 300 },
+  epic: { title: "Эпический сундук", chance: "9.5%", xp: 600 },
+  legendary: { title: "Легендарный сундук", chance: "9.98%", xp: 1200 },
+  mythic: { title: "Мифический сундук", chance: "0.02%", xp: 2500 }
+};
+
 const GPS_GUARD = {
   MAX_START_ACCURACY_M: 150, // Игнорировать мусорный фикс при старте (>150 м)
-  MAX_JUMP_KM: 50,           // Блокировать телепорты вроде "Алёховщинского" (>50 км)
+  MAX_JUMP_KM: 50,           // Блокировать телепорты (>50 км)
   GLITCH_SEGMENT_M: 450      // Порог прострела при очистке истории трека
 };
 
@@ -90,7 +98,7 @@ const STYLE_CATALOG = (() => {
   return list;
 })();
 
-// 4. СОСТОЯНИЕ ИГРОКА
+// 4. СОСТОЯНИЕ ИГРОКА (БЕЗ ЗАХАРДКОЖЕННОГО РАЙОНА ПРИ СТАРТЕ)
 const DEFAULT_STATE = {
   username: "Гость",
   isAdmin: false,
@@ -111,7 +119,7 @@ const DEFAULT_STATE = {
   styleShards: { common: 0, rare: 0, epic: 0, legendary: 0, mythic: 0 },
   trackPoints: [],
   buildingsCount: 0,
-  districtName: "Москва",
+  districtName: "",
   districtPct: 0,
   notes: [],
   walksHistory: [],
@@ -132,6 +140,7 @@ let hasInitialFix = false;
 let currentPos = null;
 let currentWalkKm = 0;
 let activeNavTarget = null;
+let selectedChestForModal = null;
 let selectedProPlan = { plan: "3 месяца", price: 130 };
 let activeRarityTab = "common";
 
@@ -236,16 +245,17 @@ async function fetchWithServerPriority(urls, options = {}) {
   throw new Error("Серверы временно недоступны");
 }
 
-// 7. ИНИЦИАЛИЗАЦИЯ КАРТЫ (ТЁМНЫЙ OPENSTREETMAP БЕЗ API KEY REQUIRED)
+// 7. ИНИЦИАЛИЗАЦИЯ КАРТЫ (ТЁМНЫЙ OPENSTREETMAP БЕЗ API KEY REQUIRED И БЕЗ ЛИАНОЗОВО)
 function initMap() {
-  const startCenter = state.lastValidPos
+  const hasSavedPos = Boolean(state.lastValidPos);
+  const startCenter = hasSavedPos
     ? [state.lastValidPos.lat, state.lastValidPos.lng]
-    : [55.8992, 37.5614];
+    : [55.7558, 37.6173]; // Нейтральный центр Москвы до получения GPS
 
   map = L.map("map", {
     zoomControl: false,
     attributionControl: false
-  }).setView(startCenter, 15);
+  }).setView(startCenter, hasSavedPos ? 15 : 11);
 
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
@@ -267,7 +277,7 @@ function initMap() {
     fillColor: "#10b981",
     color: "#ffffff",
     weight: 3,
-    fillOpacity: 1
+    fillOpacity: hasSavedPos ? 1 : 0
   }).addTo(map);
 
   map.on("click", e => {
@@ -280,7 +290,7 @@ function initMap() {
   startGpsWatcher();
 }
 
-// 8. ЗАЩИТА ОТ ДАЛЬНИХ GPS-ПРЫЖКОВ (ФИКС "АЛЁХОВЩИНСКОГО")
+// 8. ЗАЩИТА ОТ ДАЛЬНИХ GPS-ПРЫЖКОВ
 function startGpsWatcher() {
   if (!("geolocation" in navigator)) {
     showToast("GPS не поддерживается устройством");
@@ -319,6 +329,7 @@ function startGpsWatcher() {
 function handleValidPosition(lat, lng) {
   currentPos = { lat, lng };
   playerMarker.setLatLng([lat, lng]);
+  playerMarker.setStyle({ fillOpacity: 1 });
 
   if (!hasInitialFix) {
     hasInitialFix = true;
@@ -392,7 +403,7 @@ function resetUserTerritory() {
   showToast("Территория полностью сброшена");
 }
 
-// 10. УМНЫЙ СПАВН СУНДУКОВ (МАКС 25 ШТ., НЕ БЛИЖЕ 150 М, БЕЗ СЛИПАНИЯ)
+// 10. УМНЫЙ СПАВН СУНДУКОВ И КЛИКАБЕЛЬНОСТЬ
 function ensureChestsAroundPlayer(lat, lng) {
   state.chests = state.chests.filter(
     c => haversineMeters(lat, lng, c.lat, c.lng) <= CHEST_CONFIG.ZONE_RADIUS_M + 500
@@ -429,13 +440,38 @@ function ensureChestsAroundPlayer(lat, lng) {
   renderChestsLayer();
 }
 
+// Точные шансы: 60.5% обычный, 20% редкий, 9.5% эпический, 9.98% легендарный, 0.02% мифический
 function rollChestRarity() {
-  const r = Math.random();
-  if (r < 0.45) return "common";
-  if (r < 0.72) return "rare";
-  if (r < 0.89) return "epic";
-  if (r < 0.97) return "legendary";
+  const r = Math.random() * 100;
+  if (r < 60.5) return "common";
+  if (r < 80.5) return "rare";
+  if (r < 90.0) return "epic";
+  if (r < 99.98) return "legendary";
   return "mythic";
+}
+
+function openChestInfoModal(chest) {
+  selectedChestForModal = chest;
+  const meta = CHEST_META[chest.rarity] || CHEST_META.common;
+  const needed = isProActive() ? 1 : 3;
+
+  document.getElementById("chest-modal-icon").innerHTML = getChestSvg(chest.rarity);
+  document.getElementById("chest-modal-title").textContent = meta.title;
+  document.getElementById("chest-modal-chance").textContent = `Шанс появления: ${meta.chance}`;
+
+  if (currentPos) {
+    const dist = Math.round(haversineMeters(currentPos.lat, currentPos.lng, chest.lat, chest.lng));
+    document.getElementById("chest-modal-dist").textContent = `${dist} м (~${Math.max(1, Math.round(dist / 80))} мин пешком)`;
+  } else {
+    document.getElementById("chest-modal-dist").textContent = "Определяется...";
+  }
+
+  document.getElementById("chest-modal-reward").textContent =
+    isProActive()
+      ? `+${meta.xp} XP или целый стиль (1/1 с Pro)`
+      : `+${meta.xp} XP или осколок стиля (1/${needed})`;
+
+  document.getElementById("modal-chest-info").classList.remove("hidden");
 }
 
 function checkChestPickup(lat, lng) {
@@ -459,13 +495,7 @@ function checkChestPickup(lat, lng) {
 }
 
 function openChestReward(chest) {
-  const rarityNames = {
-    common: "Обычный",
-    rare: "Редкий",
-    epic: "Эпический",
-    legendary: "Легендарный",
-    mythic: "Мифический"
-  };
+  const meta = CHEST_META[chest.rarity] || CHEST_META.common;
 
   if (Math.random() < 0.15) {
     const maxF = getMaxFreezes();
@@ -487,14 +517,13 @@ function openChestReward(chest) {
     if (lockedPool.length > 0) {
       const won = lockedPool[Math.floor(Math.random() * lockedPool.length)];
       state.unlockedStyles.push(won.id);
-      showToast(`🎉 Открыт стиль (${rarityNames[chest.rarity]}): «${won.name}»!`);
+      showToast(`🎉 Открыт стиль (${meta.title}): «${won.name}»!`);
       return;
     }
   }
 
-  const bonusXp = { common: 150, rare: 300, epic: 600, legendary: 1200, mythic: 2500 }[chest.rarity] || 150;
-  state.xp += bonusXp;
-  showToast(`✨ ${rarityNames[chest.rarity]} сундук: +${bonusXp} XP (${state.styleShards[chest.rarity]}/${needed} к стилю)`);
+  state.xp += meta.xp;
+  showToast(`✨ ${meta.title}: +${meta.xp} XP (${state.styleShards[chest.rarity]}/${needed} к стилю)`);
 }
 
 // 11. СТРИКИ, ЗАМОРОЗКИ (2 БЕЗ PRO / 3 С PRO) И ЭКСТРЕННОЕ ВОССТАНОВЛЕНИЕ
@@ -559,7 +588,7 @@ function emergencyRestoreStreakPro() {
   showToast(`⚡ Стрик восстановлен до ${state.streak} дн.!`);
 }
 
-// 12. ОТРИСОВКА СЛОЁВ (ВКЛЮЧАЯ СКРЫТИЕ СУНДУКОВ И НАСТОЯЩИЕ ИКОНКИ СУНДУКОВ)
+// 12. ОТРИСОВКА СЛОЁВ (КЛИКАБЕЛЬНЫЕ SVG-СУНДУКИ)
 function renderAllLayers() {
   renderFogOverlay();
   renderChestsLayer();
@@ -575,10 +604,15 @@ function renderChestsLayer() {
     const icon = L.divIcon({
       className: "",
       html: `<div class="chest-marker ${c.rarity}">${getChestSvg(c.rarity)}</div>`,
-      iconSize: [34, 34],
-      iconAnchor: [17, 17]
+      iconSize: [36, 36],
+      iconAnchor: [18, 18]
     });
-    L.marker([c.lat, c.lng], { icon }).addTo(chestsLayer);
+    const marker = L.marker([c.lat, c.lng], { icon, interactive: true });
+    marker.on("click", e => {
+      L.DomEvent.stopPropagation(e);
+      openChestInfoModal(c);
+    });
+    marker.addTo(chestsLayer);
   }
 }
 
@@ -615,6 +649,7 @@ async function startNavigationTo(destLat, destLng, label) {
   }
   activeNavTarget = { lat: destLat, lng: destLng, label, lastVibStep: -1 };
   document.getElementById("modal-nav").classList.add("hidden");
+  document.getElementById("modal-chest-info").classList.add("hidden");
   document.getElementById("nav-banner").classList.remove("hidden");
   document.getElementById("nav-turn-text").textContent = `Маршрут: ${label}`;
 
@@ -698,9 +733,15 @@ function updateHudUI() {
   const maxF = getMaxFreezes();
 
   document.getElementById("hud-username").textContent = state.username;
-  document.getElementById("hud-district-sub").textContent = `${state.districtName} (±25м)`;
-  document.getElementById("district-banner-text").textContent =
-    `${state.districtName}: ${state.districtPct.toFixed(2)}%`;
+
+  if (state.districtName) {
+    document.getElementById("hud-district-sub").textContent = `${state.districtName} (±25м)`;
+    document.getElementById("district-banner-text").textContent =
+      `${state.districtName}: ${state.districtPct.toFixed(2)}%`;
+  } else {
+    document.getElementById("hud-district-sub").textContent = "Определение локации...";
+    document.getElementById("district-banner-text").textContent = "Определение района...";
+  }
 
   document.getElementById("hud-pro-badge").classList.toggle("hidden", !pro);
   document.getElementById("profile-pro-badge").classList.toggle("hidden", !pro);
@@ -920,6 +961,13 @@ function bindEvents() {
     });
   });
 
+  // Кнопка маршрута из карточки нажатого сундука
+  document.getElementById("btn-chest-route").onclick = () => {
+    if (!selectedChestForModal) return;
+    const meta = CHEST_META[selectedChestForModal.rarity] || CHEST_META.common;
+    startNavigationTo(selectedChestForModal.lat, selectedChestForModal.lng, meta.title);
+  };
+
   document.getElementById("btn-open-layers").onclick = () =>
     document.getElementById("layers-popover").classList.toggle("hidden");
 
@@ -1074,7 +1122,8 @@ function bindEvents() {
         haversineMeters(currentPos.lat, currentPos.lng, a.lat, a.lng) -
         haversineMeters(currentPos.lat, currentPos.lng, b.lat, b.lng)
     )[0];
-    startNavigationTo(nearest.lat, nearest.lng, "Ближайший сундук");
+    const meta = CHEST_META[nearest.rarity] || CHEST_META.common;
+    startNavigationTo(nearest.lat, nearest.lng, meta.title);
   };
 
   document.getElementById("btn-nav-search").onclick = async () => {
