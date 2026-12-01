@@ -1,0 +1,13 @@
+{
+  "name": "unfog",
+  "version": "1.0.0",
+  "description": "Unfog — Fog of War GPS Explorer",
+  "scripts": {
+    "build": "mkdir -p www && cp index.html style.css app.js www/"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.1.2",
+    "@capacitor/cli": "^6.1.2",
+    "@capacitor/core": "^6.1.2"
+  }
+}
