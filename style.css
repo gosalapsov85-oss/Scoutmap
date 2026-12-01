@@ -18,7 +18,6 @@ html, body { width: 100%; height: 100%; background: var(--bg); color: var(--text
 .mono { font-family: 'JetBrains Mono', monospace; }
 .dim-txt { font-size: 11px; color: var(--dim); line-height: 1.35; }
 
-/* Фикс растягивания карты */
 #map { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 1; background: #0f131c; }
 #map .leaflet-tile-pane { filter: invert(100%) hue-rotate(180deg) brightness(96%) contrast(92%) saturate(55%); }
 #fogCanvas { position: fixed; top: 0; left: 0; width: 100vw; height: 100vh; z-index: 2; pointer-events: none; }
@@ -28,7 +27,6 @@ html, body { width: 100%; height: 100%; background: var(--bg); color: var(--text
   color: #cbd5e1; font-size: 10px; font-weight: 700; padding: 2px 7px; border-radius: 6px; white-space: nowrap; pointer-events: none;
 }
 
-/* TOP HUD */
 .hud-top {
   position: fixed; top: max(10px, env(safe-area-inset-top)); left: 10px; right: 10px;
   z-index: 10; display: flex; justify-content: space-between; align-items: center; gap: 5px;
@@ -40,6 +38,7 @@ html, body { width: 100%; height: 100%; background: var(--bg); color: var(--text
 .dot-live { width: 8px; height: 8px; flex-shrink: 0; border-radius: 50%; background: var(--accent); box-shadow: 0 0 10px var(--accent); }
 .dot-live.paused { background: #64748b; box-shadow: none; }
 .app-title { font-weight: 800; font-size: 11.5px; display: flex; align-items: center; gap: 4px; }
+.ver-tag { background: rgba(255,255,255,0.12); color: var(--accent); font-size: 8px; font-weight: 800; padding: 1px 4px; border-radius: 4px; }
 .admin-tag { background: #f59e0b; color: #090b10; font-size: 8px; font-weight: 800; padding: 1px 4px; border-radius: 4px; }
 .app-sub { font-size: 9.5px; color: var(--dim); max-width: 105px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -51,7 +50,6 @@ html, body { width: 100%; height: 100%; background: var(--bg); color: var(--text
 .user-btn { padding: 0 9px; max-width: 82px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .red-dot { position: absolute; top: 4px; right: 4px; width: 7px; height: 7px; border-radius: 50%; background: #ef4444; }
 
-/* DYNAMIC PILL (Компас + Навигатор + Баффы) */
 .dynamic-pill-wrap {
   position: fixed; top: 54px; left: 10px; right: 10px; z-index: 9;
   display: flex; flex-direction: column; align-items: flex-start; gap: 5px; pointer-events: none;
@@ -66,7 +64,6 @@ html, body { width: 100%; height: 100%; background: var(--bg); color: var(--text
 .buffs-bar { display: flex; flex-wrap: wrap; gap: 5px; }
 .buff-chip { background: rgba(15, 20, 30, 0.9); border: 1px solid var(--border); color: #fff; font-size: 10px; font-weight: 700; padding: 3px 8px; border-radius: 99px; }
 
-/* FLOATING DRAWERS */
 .floating-drawer {
   position: fixed; top: 56px; right: 10px; width: 265px; background: rgba(14, 18, 27, 0.96);
   backdrop-filter: blur(16px); border: 1px solid var(--border); border-radius: 16px; padding: 13px;
@@ -84,7 +81,6 @@ html, body { width: 100%; height: 100%; background: var(--bg); color: var(--text
 .dpad button { background: #1e2536; border: 1px solid var(--border); color: var(--text); padding: 8px; border-radius: 9px; font-weight: 700; }
 .dpad .dpad-center { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
 
-/* BOTTOM HUD */
 .hud-bottom {
   position: fixed; bottom: max(12px, env(safe-area-inset-bottom)); left: 10px; right: 10px;
   max-width: 480px; margin: 0 auto; background: var(--card); backdrop-filter: blur(16px);
@@ -109,7 +105,6 @@ html, body { width: 100%; height: 100%; background: var(--bg); color: var(--text
 .btn-amber { background: #f59e0b; color: #090b10; border: none; border-radius: 9px; padding: 7px 10px; font-weight: 800; font-size: 11px; }
 .btn-danger { background: rgba(239, 68, 68, 0.18); border: 1px solid rgba(239, 68, 68, 0.4); color: #fca5a5; border-radius: 11px; padding: 9px 10px; font-weight: 700; font-size: 11.5px; cursor: pointer; }
 
-/* MARKERS */
 .chest-pin { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; font-size: 14px; border: 2px solid #fff; }
 .chest-common { background: #475569; } .chest-rare { background: #2563eb; } .chest-epic { background: #7e22ce; }
 .chest-legendary { background: #d97706; } .chest-mythic { background: #e11d48; }
@@ -117,7 +112,6 @@ html, body { width: 100%; height: 100%; background: var(--bg); color: var(--text
 .note-pin.priv { border-color: #f59e0b; background: #231b12; }
 .friend-pin { padding: 3px 7px; border-radius: 99px; background: #3b82f6; color: #fff; font-size: 10px; font-weight: 800; border: 2px solid #fff; white-space: nowrap; }
 
-/* MODALS */
 .modal-bg { position: fixed; inset: 0; background: rgba(5, 7, 12, 0.85); backdrop-filter: blur(8px); display: none; place-items: center; padding: 14px; z-index: 30; }
 .modal-bg.open { display: grid; }
 .modal-box { background: #111520; border: 1px solid var(--border); border-radius: 20px; padding: 18px; width: 100%; max-width: 400px; max-height: 86vh; overflow-y: auto; }
