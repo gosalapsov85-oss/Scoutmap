@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>ScoutMap v5.0</title>
+  <title>ScoutMap 1.0</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@600;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./style.css" />
@@ -14,12 +14,11 @@
   <div id="map"></div>
   <canvas id="fogCanvas"></canvas>
 
-  <!-- Чистый верхний HUD (воздух на карте) -->
   <header class="hud-top">
     <div class="brand-pill" onclick="openProfileModal()">
       <span class="dot-live" id="gpsDot"></span>
       <div>
-        <div class="app-title">SCOUTMAP <span id="adminBadge" class="admin-tag" style="display:none;">ADM</span></div>
+        <div class="app-title">SCOUTMAP <span class="ver-tag">1.0</span> <span id="adminBadge" class="admin-tag" style="display:none;">ADM</span></div>
         <div class="app-sub" id="gpsStatus">Поиск GPS...</div>
       </div>
     </div>
@@ -33,7 +32,6 @@
     </div>
   </header>
 
-  <!-- Динамическая пилюля: Автокомпас / Навигатор / Баффы -->
   <div class="dynamic-pill-wrap">
     <div class="compass-pill" id="compassPill" style="display:none;">
       <span class="compass-arrow" id="compassArrow">↑</span>
@@ -43,7 +41,6 @@
     <div class="buffs-bar" id="buffsBar"></div>
   </div>
 
-  <!-- Быстрая панель слоёв (глазик) -->
   <section class="floating-drawer" id="layersDrawer">
     <div class="drawer-head"><span>👁️ Слои на карте</span><button onclick="toggleDrawer('layersDrawer')">✕</button></div>
     <label class="switch-row"><input type="checkbox" id="layerDistricts" checked onchange="toggleMapLayer('districts', this.checked)" /><span>Границы районов</span></label>
@@ -52,7 +49,6 @@
     <label class="switch-row"><input type="checkbox" id="layerNav" checked onchange="toggleMapLayer('nav', this.checked)" /><span>Линия навигатора</span></label>
   </section>
 
-  <!-- Админ-панель @debokiy -->
   <section class="floating-drawer admin-border" id="adminDrawer">
     <div class="drawer-head"><span style="color:#fbbf24;">🛠️ Админ (@debokiy)</span><button onclick="toggleDrawer('adminDrawer')">✕</button></div>
     <div class="drawer-col">
@@ -76,7 +72,6 @@
     </div>
   </section>
 
-  <!-- Нижний HUD -->
   <footer class="hud-bottom">
     <div class="daily-goal-box">
       <div class="daily-goal-top">
@@ -107,22 +102,22 @@
   <!-- Модалка Навигатора -->
   <div class="modal-bg" id="navModal">
     <div class="modal-box">
-      <div class="modal-head"><h3>🧭 Пеший навигатор OSM</h3><button onclick="closeModal('navModal')">✕</button></div>
-      <h4 class="sec-subtitle">Приоритет маршрута</h4>
+      <div class="modal-head"><h3>🧭 Пеший навигатор по районам</h3><button onclick="closeModal('navModal')">✕</button></div>
+      <h4 class="sec-subtitle">Режим прокладки маршрута</h4>
       <div class="seg-row">
-        <button class="seg-btn active" id="navModeExplore" onclick="setNavPriority('explore')">🧭 Разведка тумана</button>
-        <button class="seg-btn" id="navModeFast" onclick="setNavPriority('fast')">⚡ Быстрый путь</button>
+        <button class="seg-btn active" id="navModeExplore" onclick="setNavPriority('explore')">🧭 Дворы и туман</button>
+        <button class="seg-btn" id="navModeFast" onclick="setNavPriority('fast')">⚡ Быстрый по району</button>
       </div>
-      <p class="dim-txt" style="margin:8px 0 12px;">В режиме «Разведка» навигатор прокладывает путь через соседние нераскрытые улицы, если крюк не больше 25%.</p>
+      <p class="dim-txt" style="margin:8px 0 12px;">Маршрутизатор избегает крупных шоссе, выбирая пешеходные дорожки, парки и жилые кварталы. В режиме «Дворы и туман» дополнительно цепляет нераскрытые клетки.</p>
       <div class="drawer-col">
-        <button class="btn-main" onclick="buildExploreLoopAround()">🔄 Разведать рядом (круговой маршрут 600м)</button>
+        <button class="btn-main" onclick="buildExploreLoopAround()">🔄 Разведать район рядом (прогулка ~650м)</button>
         <button class="btn-sec" onclick="enableTapDestination()">🗺️ Выбрать точку нажатием на карту</button>
         <button class="btn-sec" id="clearNavBtn" style="display:none;color:#f87171;" onclick="clearNavAndCompass();closeModal('navModal')">✕ Сбросить текущий маршрут</button>
       </div>
     </div>
   </div>
 
-  <!-- Модалка Друзей (обычные + доверенные Snap Map) -->
+  <!-- Модалка Друзей -->
   <div class="modal-bg" id="friendsModal">
     <div class="modal-box">
       <div class="modal-head"><h3>👥 Друзья и Доступ</h3><button onclick="closeModal('friendsModal')">✕</button></div>
@@ -131,16 +126,16 @@
         <button type="submit" class="btn-main">Добавить</button>
       </form>
       <div id="friendRequestsBox"></div>
-      <h4 class="sec-subtitle">Список друзей (тумблер = доверие Snap Map)</h4>
-      <p class="dim-txt" style="margin-bottom:8px;">Доверенный друг видит твою геопозицию и открытую карту поверх своей.</p>
+      <h4 class="sec-subtitle">Список друзей (тумблер = доверие)</h4>
+      <p class="dim-txt" style="margin-bottom:8px;">Доверенный друг видит твою геопозицию и открытую территорию поверх своей.</p>
       <div id="friendsList" class="visited-list"></div>
     </div>
   </div>
 
-  <!-- Модалка Профиля (Паспорт, Рюкзак, Лидерборд, Батарея, Политика, Удаление) -->
+  <!-- Модалка Профиля -->
   <div class="modal-bg" id="profileModal">
     <div class="modal-box">
-      <div class="modal-head"><h3>🧭 Профиль и Настройки</h3><button onclick="closeModal('profileModal')">✕</button></div>
+      <div class="modal-head"><h3>🧭 ScoutMap 1.0 • Профиль</h3><button onclick="closeModal('profileModal')">✕</button></div>
 
       <div class="profile-summary">
         <div style="display:flex;justify-content:space-between;align-items:center;">
@@ -199,14 +194,14 @@
     </div>
   </div>
 
-  <!-- Модалка Правил и Политики конфиденциальности (версионируемая) -->
+  <!-- Модалка Правил и Политики -->
   <div class="modal-bg" id="policyModal">
     <div class="modal-box">
       <div class="modal-head"><h3>📜 Правила и Конфиденциальность (<span id="policyVerLabel">v1.0</span>)</h3><button id="policyCloseBtn" onclick="closeModal('policyModal')">✕</button></div>
       <div class="policy-text">
         <p><b>1. Правила никнеймов:</b> запрещены нецензурные выражения, оскорбления, разжигание ненависти и имитация никнеймов администрации. Нарушение ведёт к сбросу ника или блокировке аккаунта.</p>
         <p><b>2. Геолокация и приватность:</b> координаты используются для расчёта зачистки территории и навигации. Передача живой геопозиции и карты другим игрокам отключена по умолчанию и работает только для выбранных тобой доверенных друзей.</p>
-        <p><b>3. Честная игра:</b> использование подмены GPS и перемещение на транспорте автоматически фильтруются буферной проверкой маршрута.</p>
+        <p><b>3. Честная игра:</b> перемещение на транспорте автоматически фильтруется буферной проверкой маршрута.</p>
         <p><b>4. Удаление данных:</b> ты можешь в любой момент полностью удалить свой аккаунт, заметки и историю в настройках профиля.</p>
       </div>
       <button class="btn-main" style="width:100%;margin-top:12px;" onclick="acceptCurrentPolicy()">Принимаю условия</button>
@@ -216,7 +211,7 @@
   <!-- Модалка Входа / Регистрации -->
   <div class="modal-bg" id="authModal">
     <div class="modal-box">
-      <div class="modal-head"><h3>Вход в ScoutMap</h3><button onclick="closeModal('authModal')">✕</button></div>
+      <div class="modal-head"><h3>Вход в ScoutMap 1.0</h3><button onclick="closeModal('authModal')">✕</button></div>
       <p class="modal-desc">Ник должен соответствовать правилам (без оскорблений). Пароль хешируется SHA-256.</p>
       <form onsubmit="handleAuth(event)" class="modal-form">
         <input type="text" id="inpUser" placeholder="Ник (3–20 символов)" required minlength="3" maxlength="20" />
@@ -243,7 +238,7 @@
     </div>
   </div>
 
-  <!-- Модалка Заметки (Публичная / Приватная) -->
+  <!-- Модалка Заметки -->
   <div class="modal-bg" id="noteModal">
     <div class="modal-box">
       <div class="modal-head"><h3>📍 Новая метка на карте</h3><button onclick="closeModal('noteModal')">✕</button></div>
