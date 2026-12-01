@@ -32,6 +32,11 @@ html, body, #map {
   display: none !important;
 }
 
+/* ТЁМНАЯ ПОДЛОЖКА OPENSTREETMAP БЕЗ API KEY REQUIRED */
+.dark-osm-tiles {
+  filter: invert(100%) hue-rotate(180deg) brightness(90%) contrast(94%);
+}
+
 /* ВЕРХНИЙ HUD — ЧИСТЫЙ И БЕЗ ПЕРЕПОЛНЕНИЯ ADM */
 .hud-top {
   position: fixed;
@@ -313,7 +318,7 @@ html, body, #map {
   position: fixed;
   top: calc(max(10px, env(safe-area-inset-top)) + 48px);
   right: 10px;
-  width: 230px;
+  width: 235px;
   z-index: 1100;
   background: var(--panel-bg);
   backdrop-filter: blur(18px);
@@ -339,6 +344,32 @@ html, body, #map {
   align-items: center;
   font-size: 13px;
   cursor: pointer;
+}
+
+.row-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mini-chest-icon {
+  display: inline-block;
+  width: 14px;
+  height: 12px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #b45309 0%, #78350f 100%);
+  border: 1px solid #fbbf24;
+  position: relative;
+}
+
+.mini-chest-icon::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  left: 5px;
+  width: 2px;
+  height: 3px;
+  background: #fde047;
 }
 
 /* МОДАЛЬНЫЕ ОКНА */
@@ -669,6 +700,14 @@ html, body, #map {
   box-shadow: 0 6px 20px rgba(245, 158, 11, 0.35);
 }
 
+.pro-terms-fine {
+  font-size: 10px;
+  line-height: 1.35;
+  color: rgba(139, 155, 176, 0.65);
+  text-align: center;
+  padding: 0 4px;
+}
+
 .honor-board-box {
   background: rgba(245, 158, 11, 0.08);
   border: 1px solid rgba(245, 158, 11, 0.35);
@@ -793,20 +832,20 @@ input, select {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 
-/* ИКОНКА СУНДУКА НА КАРТЕ */
+/* НАСТОЯЩИЙ SVG-СУНДУК НА КАРТЕ */
 .chest-marker {
-  width: 32px;
-  height: 32px;
+  width: 34px;
+  height: 34px;
   border-radius: 50%;
-  background: rgba(16, 23, 30, 0.9);
+  background: rgba(14, 20, 28, 0.94);
   border: 2px solid #9ca3af;
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 16px;
-  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.6);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.65);
 }
-.chest-marker.rare { border-color: #3b82f6; }
-.chest-marker.epic { border-color: #a855f7; }
-.chest-marker.legendary { border-color: #f59e0b; }
-.chest-marker.mythic { border-color: #ef4444; box-shadow: 0 0 12px rgba(239, 68, 68, 0.7); }
+.chest-marker.common { border-color: #9ca3af; }
+.chest-marker.rare { border-color: #3b82f6; box-shadow: 0 0 10px rgba(59, 130, 246, 0.55); }
+.chest-marker.epic { border-color: #a855f7; box-shadow: 0 0 11px rgba(168, 85, 247, 0.6); }
+.chest-marker.legendary { border-color: #f59e0b; box-shadow: 0 0 12px rgba(245, 158, 11, 0.7); }
+.chest-marker.mythic { border-color: #ef4444; box-shadow: 0 0 14px rgba(239, 68, 68, 0.8); }
