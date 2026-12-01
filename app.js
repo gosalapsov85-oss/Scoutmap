@@ -21,10 +21,10 @@ const STYLE_CONFIG = {
   mythic:    { name: 'Алый Горизонт',   color: '#f43f5e', rarity: 'Мифический' }
 };
 const CHEST_TYPES = {
-  common:    { name: 'Обычный сундук',     icon: '📦', ttl: 6 * 3600 * 1000, css: 'chest-common' },
-  rare:      { name: 'Редкий сундук',      icon: '🧰', ttl: 2 * 3600 * 1000, css: 'chest-rare' },
-  epic:      { name: 'Эпический сундук',   icon: '🔮', ttl: 1 * 3600 * 1000, css: 'chest-epic' },
-  legendary: { name: 'Легендарный сундук', icon: '👑', ttl: 30 * 60 * 1000,  css: 'chest-legendary' },
+  common:    { name: 'Обычный сундук',     icon: '📦', ttl: 4 * 3600 * 1000, css: 'chest-common' },
+  rare:      { name: 'Редкий сундук',      icon: '🧰', ttl: 90 * 60 * 1000,  css: 'chest-rare' },
+  epic:      { name: 'Эпический сундук',   icon: '🔮', ttl: 45 * 60 * 1000,  css: 'chest-epic' },
+  legendary: { name: 'Легендарный сундук', icon: '👑', ttl: 25 * 60 * 1000,  css: 'chest-legendary' },
   mythic:    { name: 'Мифический сундук',  icon: '💎', ttl: 15 * 60 * 1000,  css: 'chest-mythic' }
 };
 const OVERPASS_MIRRORS = [
@@ -47,7 +47,7 @@ let currentLbTab = 1;
 let cachedLbProfiles = [];
 let fogRafScheduled = false;
 
-let navPriority = 'explore'; // explore | fast
+let navPriority = 'explore';
 let navRouteLine = null;
 let navDest = null;
 let waitingTapDest = false;
@@ -232,6 +232,17 @@ function initMap() {
     if (el) el.checked = state.layers[k] !== false;
   });
 
+  // Добавляем кнопку отката последних 5 точек GPS в админ-панель
+  const admCol = document.querySelector('#adminDrawer .drawer-col');
+  if (admCol && !document.getElementById('rollbackTrailBtn')) {
+    const rbBtn = document.createElement('button');
+    rbBtn.id = 'rollbackTrailBtn';
+    rbBtn.className = 'btn-sec';
+    rbBtn.textContent = '↩️ Откатить 5 точек GPS-прострела';
+    rbBtn.onclick = rollbackLastTrailPoints;
+    admCol.appendChild(rbBtn);
+  }
+
   resizeFogCanvas();
   applyThemeStyle(state.activeStyle);
   applyBatteryModeUI();
@@ -245,6 +256,16 @@ function initMap() {
   if (state.policyAccepted !== CURRENT_POLICY_VERSION) {
     openPolicyModal(true);
   }
+}
+
+function rollbackLastTrailPoints() {
+  if (trailPoints.length <= 1) return showToast('Нет точек для отката');
+  trailPoints = trailPoints.slice(0, Math.max(1, trailPoints.length - 5));
+  currentPos = trailPoints[trailPoints.length - 1];
+  routeLine.setLatLngs(trailPoints);
+  playerMarker.setLatLng(currentPos);
+  saveLocalState();
+  showToast('↩️ Последние 5 точек маршрута откатаны');
 }
 
 function toggleMapLayer(key, enabled) {
@@ -609,7 +630,7 @@ function checkLoopCapture() {
 }
 
 // ==========================================
-// 2. ПЕШИЙ НАВИГАТОР ПО РАЙОНАМ И ДВОРАМ (БЕЗ ЛИШНИХ КРЮКОВ И ШОССЕ)
+// 2. ПЕШИЙ НАВИГАТОР ПО РАЙОНАМ И ДВОРАМ
 // ==========================================
 function openNavModal() {
   document.getElementById('clearNavBtn').style.display = navDest ? 'block' : 'none';
@@ -645,7 +666,6 @@ async function buildExploreLoopAround() {
 }
 
 function scoreNeighborhoodRoute(route, mode, baseDistance) {
-  // Жёстко отсекаем любые крюки длиннее +25% от прямого пешего пути (и не более +250 м)
   if (baseDistance && route.distance > Math.min(baseDistance * 1.25, baseDistance + 250)) {
     return { score: -999999, unrevealedHits: 0 };
   }
@@ -658,11 +678,9 @@ function scoreNeighborhoodRoute(route, mode, baseDistance) {
     (leg.steps || []).forEach(step => {
       const name = (step.name || '').toLowerCase();
       const ref = (step.ref || '').toLowerCase();
-      // Штраф за крупные шоссе, проспекты и кольца
       if (/(шоссе|мкад|хорда|проспект|магистраль|эстакада|развязка|садовое кольцо|бульварное кольцо)/i.test(name) || ref) {
         score -= step.distance * 2.5;
       }
-      // Бонус за тихие внутрирайонные улицы, переулки, парки и дворы
       if (/(улица|переулок|проезд|аллея|парк|сквер|тропа)/i.test(name) || !name) {
         score += step.distance * 0.25;
       }
@@ -699,7 +717,6 @@ async function buildPedestrianRoute(destLat, destLng, label = 'Цель') {
     const directRoutes = await fetchOsrmCandidate(`${currentPos[1]},${currentPos[0]};${destLng},${destLat}`);
     let allCandidates = [...directRoutes];
 
-    // Пробуем 2 лёгких сдвига (на 10% вбок) только если маршрут длиннее 250 метров
     if (straightDist > 250) {
       const midLat = (currentPos[0] + destLat) / 2;
       const midLng = (currentPos[1] + destLng) / 2;
@@ -767,7 +784,7 @@ function updateCompassUI() {
 }
 
 // ==========================================
-// 3. GPS, БУФЕРНЫЙ АНТИЧИТ И ЭНЕРГОСБЕРЕЖЕНИЕ
+// 3. GPS, ЗАЩИТА ОТ ГЛИТЧЕЙ И БУФЕРНЫЙ АНТИЧИТ
 // ==========================================
 let lastGpsTimestamp = Date.now();
 
@@ -794,7 +811,7 @@ function startGpsWatcher() {
         updateStatsUI();
         return;
       }
-      if (acc > 65) return;
+      if (acc > 55) return;
 
       if (state.batteryMode === 'saver' && document.hidden) {
         pendingBgPoints.push([pos.coords.latitude, pos.coords.longitude]);
@@ -813,10 +830,17 @@ function updatePosition(lat, lng, isTeleport = false) {
   const dist = haversineMeters(prev[0], prev[1], lat, lng);
   const now = Date.now();
   const dtSec = Math.max(1, (now - lastGpsTimestamp) / 1000);
-  lastGpsTimestamp = now;
 
   if (!isTeleport && dist < 4) return;
   const speedKmh = (dist / dtSec) * 3.6;
+
+  // Анти-глитч GPS: отсекаем одиночные телепорты > 120 м за тик (< 15 сек), чтобы не чертить прямую через полрайона
+  if (!isTeleport && !simMode && dist > 120 && dtSec < 15) {
+    console.warn(`GPS glitch ignored: ${Math.round(dist)}m in ${dtSec}s`);
+    return;
+  }
+
+  lastGpsTimestamp = now;
 
   if (!isTeleport && !simMode) {
     if (speedKmh > 22) {
@@ -903,16 +927,17 @@ document.addEventListener('visibilitychange', () => {
     pendingBgPoints = [];
     pts.forEach(([la, ln], i) => {
       const prev = i === 0 ? currentPos : pts[i - 1];
-      revealPathSegment(prev[0], prev[1], la, ln, true, i < pts.length - 1);
-      trailPoints.push([la, ln]);
+      if (haversineMeters(prev[0], prev[1], la, ln) <= 180) {
+        revealPathSegment(prev[0], prev[1], la, ln, true, i < pts.length - 1);
+        trailPoints.push([la, ln]);
+      }
     });
-    currentPos = pts[pts.length - 1];
+    currentPos = trailPoints[trailPoints.length - 1];
     playerMarker.setLatLng(currentPos);
     routeLine.setLatLngs(trailPoints);
     rebuildTerritoryFrontier();
     saveLocalState();
     updateStatsUI();
-    showToast(`🔋 Отрисовано ${pts.length} точек из фонового пути`);
   }
   scheduleFogRender();
 });
@@ -1221,6 +1246,13 @@ setInterval(() => {
   syncNotesWithCloud();
 }, SYNC_INTERVAL_MS);
 
+// Автопроверка и догенерация сундуков каждые 2 минуты
+setInterval(() => {
+  if (hasInitialGpsFix && !document.hidden) {
+    syncServerChestsWithin3Km(currentPos[0], currentPos[1]);
+  }
+}, 120 * 1000);
+
 async function syncCloudProfileOnly(manual = false) {
   if (!userProfile) { if (manual) showToast('Войди в профиль для облака'); return; }
   lastCloudSyncAt = Date.now();
@@ -1276,13 +1308,26 @@ async function syncCloudProfileOnly(manual = false) {
 }
 
 // ==========================================
-// 7. СУНДУКИ, ИНВЕНТАРЬ, ЛИДЕРБОРД И UI
+// 7. СУНДУКИ С ТАЙМЕРОМ ОБНОВЛЕНИЯ, ИНВЕНТАРЬ И ЛИДЕРБОРД
 // ==========================================
 function rollChestRarity() {
   const r = Math.random() * 100;
-  if (r < 75) return 'common'; if (r < 90) return 'rare'; if (r < 99) return 'epic'; if (r < 99.9) return 'legendary'; return 'mythic';
+  if (r < 68) return 'common';
+  if (r < 88) return 'rare';
+  if (r < 97.5) return 'epic';
+  if (r < 99.6) return 'legendary';
+  return 'mythic';
 }
+
 function getSectorKey(lat, lng) { return `${Math.floor(lat / 0.009)}_${Math.floor(lng / 0.0155)}`; }
+
+function formatTimeLeft(ms) {
+  if (ms <= 0) return 'обновляется...';
+  const totalMin = Math.ceil(ms / 60000);
+  const h = Math.floor(totalMin / 60);
+  const m = totalMin % 60;
+  return h > 0 ? `${h} ч ${m} мин` : `${m} мин`;
+}
 
 async function syncServerChestsWithin3Km(lat, lng) {
   await sb.from('fw_chests').delete().lt('expires_at', new Date().toISOString());
@@ -1333,17 +1378,28 @@ async function adminSpawnChestNear() {
 function renderChestsOnMap() {
   if (!map) return;
   const now = Date.now();
+  const prevLen = state.chests.length;
   state.chests = state.chests.filter(c => c.expiresAt > now);
+
+  if (state.chests.length < prevLen && hasInitialGpsFix) {
+    syncServerChestsWithin3Km(currentPos[0], currentPos[1]);
+  }
+
   if (map.getZoom() < 13) { Object.values(chestMarkers).forEach(m => map.removeLayer(m)); chestMarkers = {}; return; }
   const vis = state.chests.filter(c => haversineMeters(currentPos[0], currentPos[1], c.lat, c.lng) <= 3000);
   const ids = new Set(vis.map(c => c.id));
   Object.keys(chestMarkers).forEach(id => { if (!ids.has(id)) { map.removeLayer(chestMarkers[id]); delete chestMarkers[id]; } });
+
   vis.forEach(c => {
-    if (chestMarkers[c.id]) return;
     const cfg = CHEST_TYPES[c.rarity];
+    const popupHtml = `<b>${cfg.icon} ${cfg.name}</b><br>Подойди на 28 м<br><span style="color:#94a3b8;font-size:11px;">⏳ До обновления: <b>${formatTimeLeft(c.expiresAt - Date.now())}</b></span>`;
+    if (chestMarkers[c.id]) {
+      chestMarkers[c.id].setPopupContent(popupHtml);
+      return;
+    }
     chestMarkers[c.id] = L.marker([c.lat, c.lng], {
       icon: L.divIcon({ className: '', html: `<div class="chest-pin ${cfg.css}">${cfg.icon}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] })
-    }).bindPopup(`<b>${cfg.name}</b><br>Подойди на 28 м`).addTo(map);
+    }).bindPopup(popupHtml).addTo(map);
   });
 }
 
