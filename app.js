@@ -3,7 +3,7 @@
    ============================================================ */
 
 // 1. НАСТРОЙКИ SUPABASE (подставьте свои ключи при необходимости)
-const SUPABASE_URL = window.SCOUTMAP_SUPABASE_URL || "https://YOUR_PROJECT.supabase.co";
+const SUPABASE_URL = window.SCOUTMAP_SUPABASE_URL || "https://ykkupfmvyvpofjlfbayq.supabase.co";
 const SUPABASE_ANON_KEY = window.SCOUTMAP_SUPABASE_KEY || "YOUR_ANON_KEY";
 const PRO_PRIVATE_CHANNEL_URL = "https://t.me/debokiyy"; // Ссылка на закрытый канал Pro с опросами
 
