@@ -1,4 +1,4 @@
-name: Build Unfog Android APK
+name: Build ScoutMap Android APK
 
 on:
   push:
@@ -28,11 +28,17 @@ jobs:
           npm install
           npm run build
 
-      - name: Add Android platform and configure GPS permissions
+      - name: Add Android platform and configure permissions
         run: |
           npx cap add android
           sed -i 's/<application/<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" \/>\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" \/>\n    <application/' android/app/src/main/AndroidManifest.xml
           npx cap sync android
+
+      - name: Configure deterministic debug signing key
+        run: |
+          mkdir -p ~/.android
+          rm -f ~/.android/debug.keystore
+          keytool -genkeypair -v -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=ScoutMap,O=Debokiy,C=RU"
 
       - name: Build Debug APK
         run: |
@@ -43,5 +49,5 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Unfog-APK
+          name: ScoutMap-APK
           path: android/app/build/outputs/apk/debug/app-debug.apk
