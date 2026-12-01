@@ -19,7 +19,6 @@ const CHEST_TYPES = {
   mythic:    { name: 'Мифический сундук',  icon: '💎', ttl: 15 * 60 * 1000,  css: 'chest-mythic' }
 };
 
-// Несколько зеркал Overpass API, чтобы не ловить ошибку занятости сервера
 const OVERPASS_MIRRORS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
@@ -27,6 +26,7 @@ const OVERPASS_MIRRORS = [
 ];
 
 let currentPos = [55.8985, 37.5750];
+let hasInitialGpsFix = false;
 let map, playerMarker, routeLine;
 let trailPoints = [];
 
@@ -38,7 +38,7 @@ let state = {
   revealedCells: new Set(JSON.parse(localStorage.getItem('sm_cells') || '[]')),
   capturedBuildings: JSON.parse(localStorage.getItem('sm_buildings') || '[]'),
   capturedLoops: JSON.parse(localStorage.getItem('sm_loops') || '[]'),
-  osmCache: new Map(), // id -> {id, coords}
+  osmCache: new Map(),
   totalDist: Number(localStorage.getItem('sm_dist') || 0),
   xp: Number(localStorage.getItem('sm_xp') || 0),
   streakDays: Number(localStorage.getItem('sm_streak') || 1),
@@ -63,7 +63,6 @@ let userProfile = null;
 let lastOsmScanPos = null;
 let lastCloudSyncAt = 0;
 
-// Админ-симулятор
 let simMode = false;
 let simStepMeters = 25;
 let autoWalkInterval = null;
@@ -112,7 +111,7 @@ function applyThemeStyle(styleKey) {
 }
 
 // ==========================================
-// 1. КАРТА, ПОЛУПРОЗРАЧНЫЙ ТУМАН И ЗДАНИЯ OSM
+// 1. КАРТА, ПРОЗРАЧНЫЙ ТУМАН И ЗДАНИЯ OSM
 // ==========================================
 function initMap() {
   map = L.map('map', { zoomControl: false, attributionControl: false }).setView(currentPos, 16);
@@ -135,16 +134,12 @@ function initMap() {
 
   map.on('move zoom resize', () => {
     drawFogOfWar();
-    renderChestsOnMap(); // Скрываем/показываем сундуки в зависимости от зума
+    renderChestsOnMap();
   });
 
   window.addEventListener('resize', resizeFogCanvas);
   resizeFogCanvas();
   applyThemeStyle(state.activeStyle);
-
-  revealAround(currentPos[0], currentPos[1]);
-  manageChestsWithin3Km(currentPos[0], currentPos[1]);
-  scanOsmBuildings(false);
   updateStatsUI();
 }
 
@@ -179,7 +174,6 @@ function drawCapturedBuilding(coords) {
   buildingLayers.push(poly);
 }
 
-// Загрузка зданий OSM с перебором зеркал при нагрузке
 async function scanOsmBuildings(manual = false) {
   if (lastOsmScanPos && !manual) {
     const moved = haversineMeters(lastOsmScanPos[0], lastOsmScanPos[1], currentPos[0], currentPos[1]);
@@ -215,11 +209,9 @@ async function scanOsmBuildings(manual = false) {
         if (manual) showToast(`Зданий в памяти: ${state.osmCache.size}`);
         return;
       }
-    } catch (_) {
-      // Пробуем следующее зеркало
-    }
+    } catch (_) {}
   }
-  if (manual) showToast('Серверы OSM перегружены, попробуй через минуту');
+  if (manual) showToast('Серверы OSM перегружены, попробуй позже');
 }
 
 function resizeFogCanvas() {
@@ -241,7 +233,7 @@ function getRadarMultiplier() {
   return mult;
 }
 
-function revealAround(lat, lng) {
+function revealAround(lat, lng, countTowardsDaily = true) {
   const baseLat = Math.floor(lat / 0.00032);
   const baseLng = Math.floor(lng / 0.00055);
   const radCells = Math.round(1 * getRadarMultiplier());
@@ -258,8 +250,10 @@ function revealAround(lat, lng) {
     }
   }
   if (newlyOpened > 0) {
-    state.daily.newCells += newlyOpened;
-    checkDailyGoalCompletion();
+    if (countTowardsDaily) {
+      state.daily.newCells += newlyOpened;
+      checkDailyGoalCompletion();
+    }
     saveLocalState();
   }
   drawFogOfWar();
@@ -282,7 +276,6 @@ function polygonCenter(coords) {
   return [lat / coords.length, lng / coords.length];
 }
 
-// Замыкание петли вокруг дома или территории (работает всегда автоматически)
 function checkLoopCapture() {
   if (trailPoints.length < 6) return;
   const last = trailPoints[trailPoints.length - 1];
@@ -300,7 +293,6 @@ function checkLoopCapture() {
       });
       if ((maxLat - minLat) < 0.0002 && (maxLng - minLng) < 0.00032) return;
 
-      // Открываем ячейки тумана внутри петли
       const startLatIdx = Math.floor(minLat / 0.00032);
       const endLatIdx = Math.floor(maxLat / 0.00032);
       const startLngIdx = Math.floor(minLng / 0.00055);
@@ -319,7 +311,6 @@ function checkLoopCapture() {
       }
       if (newlyOpened > 0) state.daily.newCells += newlyOpened;
 
-      // Ищем реальные здания OSM внутри петли (проверяем центр И вершины здания)
       const capturedIds = new Set(state.capturedBuildings.map(b => b.id));
       let newlyCapturedBuildings = 0;
 
@@ -366,9 +357,11 @@ function drawFogOfWar() {
   const canvas = document.getElementById('fogCanvas');
   const ctx = canvas.getContext('2d');
 
-  // Полупрозрачная лёгкая дымка вместо глухой черноты — улицы и дома читаются заранее
+  // ВАЖНО: очищаем холст перед каждым кадром, чтобы туман не наслаивался в чёрный квадрат
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
   ctx.globalCompositeOperation = 'source-over';
-  ctx.fillStyle = 'rgba(6, 9, 15, 0.56)';
+  ctx.fillStyle = 'rgba(6, 9, 15, 0.52)'; // Лёгкая полупрозрачная дымка, карта видна сквозь неё
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
   ctx.globalCompositeOperation = 'destination-out';
@@ -395,11 +388,11 @@ function drawFogOfWar() {
 // ==========================================
 function rollChestRarity() {
   const r = Math.random() * 100;
-  if (r < 75.0) return 'common';      // 75%
-  if (r < 90.0) return 'rare';        // 15%
-  if (r < 99.0) return 'epic';        // 9%
-  if (r < 99.9) return 'legendary';   // 0.9%
-  return 'mythic';                    // 0.1%
+  if (r < 75.0) return 'common';
+  if (r < 90.0) return 'rare';
+  if (r < 99.0) return 'epic';
+  if (r < 99.9) return 'legendary';
+  return 'mythic';
 }
 
 function getSectorKey(lat, lng) {
@@ -432,7 +425,6 @@ function spawnChestInSector(sectorKey, forcedRarity = null, nearPlayer = false) 
   };
 }
 
-// Спавним сундуки во всех секторах в радиусе 3 км во все стороны от игрока
 function manageChestsWithin3Km(lat, lng) {
   const now = Date.now();
   state.chests = state.chests.filter(c => c.expiresAt > now);
@@ -472,14 +464,12 @@ function renderChestsOnMap() {
   if (!map) return;
   const zoom = map.getZoom();
 
-  // Если карту сильно отдалили (зум < 13) — скрываем все сундуки, чтобы не мешали
   if (zoom < 13) {
     Object.values(chestMarkers).forEach(m => map.removeLayer(m));
     chestMarkers = {};
     return;
   }
 
-  // Показываем только сундуки в радиусе 3 км от игрока
   const visibleChests = state.chests.filter(c => haversineMeters(currentPos[0], currentPos[1], c.lat, c.lng) <= 3000);
   const visibleIds = new Set(visibleChests.map(c => c.id));
 
@@ -639,7 +629,7 @@ function updateBuffsUI() {
 
 setInterval(() => {
   updateBuffsUI();
-  manageChestsWithin3Km(currentPos[0], currentPos[1]);
+  if (hasInitialGpsFix) manageChestsWithin3Km(currentPos[0], currentPos[1]);
 }, 6000);
 
 function startRealGPS() {
@@ -651,6 +641,22 @@ function startRealGPS() {
     (pos) => {
       if (simMode) return;
       document.getElementById('gpsStatus').textContent = `Авто-трекинг (±${Math.round(pos.coords.accuracy)}м)`;
+
+      // Первый сигнал GPS при старте: центрируем карту на игрока без начисления прогресса
+      if (!hasInitialGpsFix) {
+        hasInitialGpsFix = true;
+        currentPos = [pos.coords.latitude, pos.coords.longitude];
+        playerMarker.setLatLng(currentPos);
+        trailPoints = [currentPos];
+        routeLine.setLatLngs(trailPoints);
+        map.setView(currentPos, 16);
+        revealAround(currentPos[0], currentPos[1], false);
+        manageChestsWithin3Km(currentPos[0], currentPos[1]);
+        scanOsmBuildings(false);
+        updateStatsUI();
+        return;
+      }
+
       updatePosition(pos.coords.latitude, pos.coords.longitude, false);
     },
     () => {
@@ -673,7 +679,7 @@ function updatePosition(lat, lng, isTeleport = false) {
   currentPos = [lat, lng];
   playerMarker.setLatLng(currentPos);
 
-  revealAround(lat, lng);
+  revealAround(lat, lng, !isTeleport);
   manageChestsWithin3Km(lat, lng);
   checkChestPickup(lat, lng);
   scanOsmBuildings(false);
@@ -707,7 +713,6 @@ function updateStatsUI() {
   document.getElementById('streakCount').textContent = state.streakDays;
   document.getElementById('freezeCount').textContent = state.streakFreezes;
 
-  // Обновляем шкалу цели дня (3 км ИЛИ 12 новых секторов)
   const kmToday = (state.daily.distM / 1000).toFixed(2);
   document.getElementById('dailyGoalLabel').textContent = `Сегодня: ${kmToday} / 3.00 км или ${state.daily.newCells} / 12 секторов`;
 
@@ -732,7 +737,6 @@ function updateStatsUI() {
 function openInventory() {
   document.getElementById('invFreezes').textContent = state.streakFreezes;
 
-  // Мифик-артефакт остаётся секретом (???), пока не найден хотя бы 1 мифический осколок
   if (state.mythicRadarShards > 0) {
     document.getElementById('invMythicIcon').textContent = '💎';
     document.getElementById('invMythicTitle').textContent = 'Осколки Мифик-Радара';
@@ -818,6 +822,7 @@ function toggleAdminPanel() { document.getElementById('adminDrawer').classList.t
 function toggleSimMode(enabled) {
   simMode = enabled;
   if (enabled) {
+    hasInitialGpsFix = true;
     document.getElementById('gpsStatus').textContent = 'SIMULATION MODE (ADMIN)';
     showToast('Симулятор GPS включён');
   } else {
