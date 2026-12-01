@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Unfog — Разведай мир</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@600;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./style.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+</head>
+<body>
+  <div id="map"></div>
+  <canvas id="fogCanvas"></canvas>
+
+  <!-- Верхняя панель статуса -->
+  <header class="hud-top">
+    <div class="brand-pill">
+      <span class="dot-live"></span>
+      <div>
+        <div class="app-title">UNFOG <span id="adminBadge" class="admin-tag" style="display:none;">ADMIN</span></div>
+        <div class="app-sub" id="gpsStatus">Поиск GPS...</div>
+      </div>
+    </div>
+
+    <div class="hud-actions">
+      <button class="icon-btn" id="adminToggleBtn" style="display:none;" onclick="toggleAdminPanel()" title="Панель админа">🛠️</button>
+      <button class="icon-btn" onclick="centerOnPlayer()" title="Моё местоположение">◎</button>
+      <button class="user-btn" id="authBtn" onclick="openModal('authModal')">Войти</button>
+    </div>
+  </header>
+
+  <!-- Плавающая панель админа @debokiy (Симулятор передвижения) -->
+  <section class="admin-drawer" id="adminDrawer">
+    <div class="admin-head">
+      <span>🛠️ Симулятор GPS (@debokiy)</span>
+      <button onclick="toggleAdminPanel()">✕</button>
+    </div>
+    <div class="admin-controls">
+      <label class="switch-row">
+        <input type="checkbox" id="simModeCheck" onchange="toggleSimMode(this.checked)" />
+        <span>Включить режим симуляции (отключить реальный GPS)</span>
+      </label>
+      <label class="switch-row">
+        <input type="checkbox" id="tapTeleportCheck" />
+        <span>Телепорт по тапу на любую точку карты</span>
+      </label>
+      <div class="speed-row">
+        <span>Шаг: <b id="simStepLabel">25 м</b></span>
+        <input type="range" min="10" max="150" value="25" oninput="simStepMeters=Number(this.value);document.getElementById('simStepLabel').textContent=this.value+' м'" />
+      </div>
+      <!-- Крестовина ходьбы -->
+      <div class="dpad">
+        <div></div>
+        <button onclick="moveSimulated(1, 0)">▲ С</button>
+        <div></div>
+        <button onclick="moveSimulated(0, -1)">◀ З</button>
+        <button class="dpad-center" onclick="autoWalkStep()">AUTO</button>
+        <button onclick="moveSimulated(0, 1)">В ▶</button>
+        <div></div>
+        <button onclick="moveSimulated(-1, 0)">▼ Ю</button>
+        <div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Нижняя карточка статистики и старта прогулки -->
+  <footer class="hud-bottom">
+    <div class="stats-row">
+      <div class="stat-box">
+        <span class="stat-lbl">ДИСТАНЦИЯ</span>
+        <span class="stat-val mono" id="statDist">0.00 км</span>
+      </div>
+      <div class="stat-box">
+        <span class="stat-lbl">ОТКРЫТО ЗОН</span>
+        <span class="stat-val mono" id="statCells">0</span>
+      </div>
+      <div class="stat-box">
+        <span class="stat-lbl">УРОВЕНЬ</span>
+        <span class="stat-val mono" id="statLevel">1 LVL</span>
+      </div>
+    </div>
+
+    <div class="controls-row">
+      <button class="btn-main" id="walkToggleBtn" onclick="toggleWalk()">▶ Начать прогулку</button>
+      <button class="btn-sec" onclick="openHistory()">История</button>
+    </div>
+  </footer>
+
+  <!-- Модалка входа / регистрации -->
+  <div class="modal-bg" id="authModal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>Облачный профиль Unfog</h3>
+        <button onclick="closeModal('authModal')">✕</button>
+      </div>
+      <p class="modal-desc">Твои открытые зоны тумана и маршруты сохраняются в Supabase.</p>
+      <form onsubmit="handleAuth(event)" class="modal-form">
+        <input type="text" id="inpUser" placeholder="Ник (например @debokiy)" required minlength="3" />
+        <input type="password" id="inpPass" placeholder="Пароль" required minlength="4" />
+        <button type="submit" class="btn-main">Войти / Создать</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Модалка истории маршрутов -->
+  <div class="modal-bg" id="historyModal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>Сохранённые прогулки</h3>
+        <button onclick="closeModal('historyModal')">✕</button>
+      </div>
+      <div id="historyList" class="history-list"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+  <script src="./app.js"></script>
+</body>
+</html>
