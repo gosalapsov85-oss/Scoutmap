@@ -2,19 +2,15 @@ const SUPABASE_URL = 'https://ykkupfmvyvpofjlfbayq.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_72Kf3Dmwt_3Ccjb0JK2UBg_GvgzRUSZ';
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
-// Микро-сетка (~12.7 м x 12 м): 1 базовый радиус открывает ~32 клетки вместо 4 -> плавный круглый контур!
-const CELL_LAT = 0.000115;
-const CELL_LNG = 0.000195;
-const CELL_AREA_KM2 = 0.000154;
+const CURRENT_POLICY_VERSION = 'v1.0';
+const SYNC_INTERVAL_MS = 3600 * 1000; // Авто-синк ровно раз в 1 час
 
-const CITY_AREAS_KM2 = {
-  'Москва': 2561,
-  'Санкт-Петербург': 1439,
-  'Казань': 589,
-  'Екатеринбург': 468,
-  'Новосибирск': 502
-};
+// 128 микро-ячеек в круге (~6.2 м x 6 м) + сплошная интерполяция по всему пути
+const CELL_LAT = 0.000056;
+const CELL_LNG = 0.000096;
+const CELL_AREA_KM2 = 0.000038;
 
+const CITY_AREAS_KM2 = { 'Москва': 2561, 'Санкт-Петербург': 1439, 'Казань': 589, 'Екатеринбург': 468, 'Новосибирск': 502 };
 const STYLE_CONFIG = {
   default:   { name: 'Базовый Изумруд', color: '#10b981', rarity: 'Базовый' },
   common:    { name: 'Небесный Скаут',  color: '#38bdf8', rarity: 'Обычный' },
@@ -23,7 +19,6 @@ const STYLE_CONFIG = {
   legendary: { name: 'Золотой Азимут',  color: '#f59e0b', rarity: 'Легендарный' },
   mythic:    { name: 'Алый Горизонт',   color: '#f43f5e', rarity: 'Мифический' }
 };
-
 const CHEST_TYPES = {
   common:    { name: 'Обычный сундук',     icon: '📦', ttl: 6 * 3600 * 1000, css: 'chest-common' },
   rare:      { name: 'Редкий сундук',      icon: '🧰', ttl: 2 * 3600 * 1000, css: 'chest-rare' },
@@ -31,30 +26,57 @@ const CHEST_TYPES = {
   legendary: { name: 'Легендарный сундук', icon: '👑', ttl: 30 * 60 * 1000,  css: 'chest-legendary' },
   mythic:    { name: 'Мифический сундук',  icon: '💎', ttl: 15 * 60 * 1000,  css: 'chest-mythic' }
 };
-
 const OVERPASS_MIRRORS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
   'https://maps.mail.ru/osm/tools/overpass/api/interpreter'
 ];
+const PROFANITY_LIST = ['хуй', 'пизд', 'еба', 'бля', 'сука', 'пидор', 'гандон', 'мудак', 'шлюх', 'fuck', 'shit', 'bitch', 'admin', 'moder', 'debokiy'];
 
-let currentPos = [55.8985, 37.5750];
+let currentPos = [55.7558, 37.6173];
 let hasInitialGpsFix = false;
 let gpsWatchId = null;
 let map, playerMarker, routeLine;
 let trailPoints = [];
-let pendingBgPoints = []; // Точки, накопленные в энергосберегающем режиме при выключенном экране
+let pendingBgPoints = [];
 let ultraWalkingActive = false;
 let selectedNoteIcon = '📍';
+let noteIsPrivate = false;
 let currentLbTab = 1;
 let cachedLbProfiles = [];
+let fogRafScheduled = false;
 
-function todayStr() {
-  return new Date().toISOString().slice(0, 10);
+// Навигатор и Автокомпас
+let navPriority = 'explore'; // explore | fast
+let navRouteLine = null;
+let navDest = null;
+let waitingTapDest = false;
+let compassTarget = null; // { lat, lng, label }
+let deviceHeading = 0;
+
+// Буферный античит от транспорта (> 22 км/ч)
+let tripBuffer = {
+  suspicious: false,
+  cells: [],
+  distM: 0,
+  xp: 0,
+  walkedAfterMeters: 0,
+  walkedAfterStart: 0
+};
+
+function todayStr() { return new Date().toISOString().slice(0, 10); }
+
+function normalizeDistrictName(raw) {
+  if (!raw) return '';
+  return raw
+    .replace(/\b(муниципальный округ|городской округ|район|поселение|р-н)\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 let state = {
-  revealedCells: new Set(JSON.parse(localStorage.getItem('sm_cells_v4') || '[]')),
+  revealedCells: new Set(JSON.parse(localStorage.getItem('sm_cells_v5') || '[]')),
+  friendCells: new Set(),
   capturedBuildings: JSON.parse(localStorage.getItem('sm_buildings') || '[]'),
   capturedLoops: JSON.parse(localStorage.getItem('sm_loops') || '[]'),
   osmCache: new Map(),
@@ -71,35 +93,41 @@ let state = {
   buffs: JSON.parse(localStorage.getItem('sm_buffs') || '{"radarUntil":0,"xpMult":1,"xpUntil":0}'),
   leaderboardMode: Number(localStorage.getItem('sm_lb_mode') || 0),
   batteryMode: localStorage.getItem('sm_battery_mode') || 'normal',
-  currentCity: localStorage.getItem('sm_city') || 'Москва',
-  currentDistrict: localStorage.getItem('sm_district') || 'Лианозово',
+  currentCity: localStorage.getItem('sm_city') || '',
+  currentDistrict: normalizeDistrictName(localStorage.getItem('sm_district') || ''),
   districtAreaKm2: Number(localStorage.getItem('sm_district_area') || 6.6),
   visitedDistricts: JSON.parse(localStorage.getItem('sm_visited_districts') || '{}'),
   visitedCities: JSON.parse(localStorage.getItem('sm_visited_cities') || '{}'),
-  daily: JSON.parse(localStorage.getItem('sm_daily') || `{"date":"${todayStr()}","distM":0,"districtPctGain":0,"buildings":0,"completed":false}`)
+  daily: JSON.parse(localStorage.getItem('sm_daily') || `{"date":"${todayStr()}","distM":0,"districtPctGain":0,"buildings":0,"completed":false}`),
+  layers: JSON.parse(localStorage.getItem('sm_layers') || '{"districts":true,"notes":true,"friends":true,"nav":true}'),
+  cachedNotes: JSON.parse(localStorage.getItem('sm_cached_notes') || '[]'),
+  privateNotes: JSON.parse(localStorage.getItem('sm_private_notes') || '[]'),
+  pendingNotes: JSON.parse(localStorage.getItem('sm_pending_notes') || '[]'),
+  policyAccepted: localStorage.getItem('sm_policy_ver') || ''
 };
+
+// Склейка старых дублей районов (например "район Лианозово" + "Лианозово")
+(function deduplicateDistricts() {
+  const merged = {};
+  Object.entries(state.visitedDistricts).forEach(([k, v]) => {
+    const clean = normalizeDistrictName(k) || k;
+    if (!merged[clean]) merged[clean] = { ...v };
+    else merged[clean].cells = (merged[clean].cells || 0) + (v.cells || 0);
+  });
+  state.visitedDistricts = merged;
+})();
 
 if (state.daily.date !== todayStr()) {
   state.daily = { date: todayStr(), distM: 0, districtPctGain: 0, buildings: 0, completed: false };
 }
 
-let chestMarkers = {};
-let noteMarkers = [];
-let buildingLayers = [];
-let loopLayers = [];
-let districtBorderLayers = [];
-let frontierLayer = null;
-let userProfile = null;
-let lastOsmScanPos = null;
-let lastGeoLookupPos = null;
-let lastCloudSyncAt = 0;
-
-let simMode = false;
-let simStepMeters = 25;
-let autoWalkInterval = null;
+let chestMarkers = {}, noteMarkers = [], friendMarkers = [], buildingLayers = [], loopLayers = [], districtBorderLayers = [];
+let frontierLayer = null, friendFrontierLayer = null, userProfile = null;
+let lastOsmScanPos = null, lastGeoLookupPos = null, lastCloudSyncAt = 0;
+let simMode = false, simStepMeters = 25, autoWalkInterval = null;
 
 function saveLocalState() {
-  localStorage.setItem('sm_cells_v4', JSON.stringify(Array.from(state.revealedCells)));
+  localStorage.setItem('sm_cells_v5', JSON.stringify(Array.from(state.revealedCells)));
   localStorage.setItem('sm_buildings', JSON.stringify(state.capturedBuildings));
   localStorage.setItem('sm_loops', JSON.stringify(state.capturedLoops));
   localStorage.setItem('sm_dist', state.totalDist);
@@ -120,23 +148,25 @@ function saveLocalState() {
   localStorage.setItem('sm_visited_districts', JSON.stringify(state.visitedDistricts));
   localStorage.setItem('sm_visited_cities', JSON.stringify(state.visitedCities));
   localStorage.setItem('sm_daily', JSON.stringify(state.daily));
+  localStorage.setItem('sm_layers', JSON.stringify(state.layers));
+  localStorage.setItem('sm_cached_notes', JSON.stringify(state.cachedNotes));
+  localStorage.setItem('sm_private_notes', JSON.stringify(state.privateNotes));
+  localStorage.setItem('sm_pending_notes', JSON.stringify(state.pendingNotes));
 }
 
 function showToast(msg) {
   const t = document.getElementById('toast');
-  t.textContent = msg;
-  t.style.display = 'block';
-  clearTimeout(t._timer);
-  t._timer = setTimeout(() => { t.style.display = 'none'; }, 3000);
+  t.textContent = msg; t.style.display = 'block';
+  clearTimeout(t._timer); t._timer = setTimeout(() => { t.style.display = 'none'; }, 3000);
 }
-
 function openModal(id) { document.getElementById(id).classList.add('open'); }
-function closeModal(id) { document.getElementById(id).classList.remove('open'); }
-
-function getActiveColor() {
-  return (STYLE_CONFIG[state.activeStyle] || STYLE_CONFIG.default).color;
+function closeModal(id) { document.getElementById(id).classList.remove('open'); if (map) setTimeout(() => map.invalidateSize(), 60); }
+function toggleDrawer(id) {
+  ['layersDrawer', 'adminDrawer'].forEach(d => { if (d !== id) document.getElementById(d).classList.remove('open'); });
+  document.getElementById(id).classList.toggle('open');
 }
 
+function getActiveColor() { return (STYLE_CONFIG[state.activeStyle] || STYLE_CONFIG.default).color; }
 function applyThemeStyle(styleKey) {
   if (!STYLE_CONFIG[styleKey]) styleKey = 'default';
   state.activeStyle = styleKey;
@@ -156,11 +186,11 @@ async function hashPasswordSecure(password) {
 }
 
 // ==========================================
-// 1. КАРТА, КРУГЛЫЙ ПЕРИМЕТР ИЗ 32 ЯЧЕЕК И ПЛАВНЫЙ ТУМАН
+// 1. КАРТА, ОПТИМИЗАЦИИ (CULLING + LOD) И СЛОИ
 // ==========================================
 function initMap() {
-  map = L.map('map', { zoomControl: false, attributionControl: false }).setView(currentPos, 16);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19 }).addTo(map);
+  map = L.map('map', { zoomControl: false, attributionControl: false, preferCanvas: true }).setView(currentPos, 16);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, keepBuffer: 4 }).addTo(map);
 
   const icon = L.divIcon({ className: 'player-beacon', iconSize: [18, 18], iconAnchor: [9, 9] });
   playerMarker = L.marker(currentPos, { icon }).addTo(map);
@@ -171,6 +201,11 @@ function initMap() {
   state.capturedBuildings.forEach(b => drawCapturedBuilding(b.coords));
 
   map.on('click', (e) => {
+    if (waitingTapDest) {
+      waitingTapDest = false;
+      buildPedestrianRoute(e.latlng.lat, e.latlng.lng, 'Выбранная точка');
+      return;
+    }
     if (simMode && document.getElementById('tapTeleportCheck')?.checked) {
       updatePosition(e.latlng.lat, e.latlng.lng, true);
       showToast('Телепорт в выбранную точку');
@@ -178,222 +213,72 @@ function initMap() {
   });
 
   map.on('move zoom resize', () => {
-    drawFogOfWar();
+    scheduleFogRender();
     renderChestsOnMap();
+    if (map.getZoom() < 14) {
+      buildingLayers.forEach(l => l.setStyle({ opacity: 0, fillOpacity: 0 }));
+    } else {
+      buildingLayers.forEach(l => l.setStyle({ opacity: 0.95, fillOpacity: 0.45 }));
+    }
   });
 
-  window.addEventListener('resize', resizeFogCanvas);
+  window.addEventListener('resize', () => { map.invalidateSize(); resizeFogCanvas(); });
+  window.addEventListener('deviceorientation', (e) => {
+    if (typeof e.alpha === 'number') { deviceHeading = 360 - e.alpha; updateCompassUI(); }
+  });
+
+  ['districts', 'notes', 'friends', 'nav'].forEach(k => {
+    const el = document.getElementById(`layer${k[0].toUpperCase() + k.slice(1)}`);
+    if (el) el.checked = state.layers[k] !== false;
+  });
+
   resizeFogCanvas();
   applyThemeStyle(state.activeStyle);
   applyBatteryModeUI();
   rebuildTerritoryFrontier();
   updateLeaderboardVisibility();
   updateStatsUI();
-  loadMapNotes();
-  checkBackgroundGpsReminder();
-}
+  renderAllNotes();
+  syncNotesWithCloud();
 
-// Проверка разрешения на фоновую геолокацию
-async function checkBackgroundGpsReminder() {
-  if (localStorage.getItem('sm_gps_prompt_dismissed') === todayStr()) return;
-  try {
-    if (navigator.permissions && navigator.permissions.query) {
-      const res = await navigator.permissions.query({ name: 'geolocation' });
-      if (res.state !== 'granted') {
-        openModal('gpsPermModal');
-      }
-    }
-  } catch (_) {}
-}
-
-function dismissGpsPrompt() {
-  localStorage.setItem('sm_gps_prompt_dismissed', todayStr());
-  closeModal('gpsPermModal');
-}
-
-function requestBgGpsAgain() {
-  closeModal('gpsPermModal');
-  startGpsWatcher();
-  showToast('Запрос геолокации отправлен');
-}
-
-function clearCurrentTrail() {
-  trailPoints = [currentPos];
-  routeLine.setLatLngs(trailPoints);
-  showToast('Линия следа очищена');
-}
-
-function drawCapturedLoop(coords) {
-  const col = getActiveColor();
-  const poly = L.polygon(coords, {
-    color: col, weight: 1, opacity: 0.3, dashArray: '4, 6', fillColor: col, fillOpacity: 0.08
-  }).addTo(map);
-  loopLayers.push(poly);
-}
-
-function drawCapturedBuilding(coords) {
-  const col = getActiveColor();
-  const poly = L.polygon(coords, {
-    color: col, weight: 2, opacity: 0.95, fillColor: col, fillOpacity: 0.45
-  }).addTo(map);
-  buildingLayers.push(poly);
-}
-
-// Единый внешний периметр из 32 микро-ячеек (выглядит как плавный круг вокруг игрока)
-function rebuildTerritoryFrontier() {
-  if (!map) return;
-  if (frontierLayer) {
-    map.removeLayer(frontierLayer);
-    frontierLayer = null;
+  if (state.policyAccepted !== CURRENT_POLICY_VERSION) {
+    openPolicyModal(true);
   }
-  if (state.revealedCells.size === 0) return;
+}
 
-  const segments = [];
-  state.revealedCells.forEach(key => {
-    const [la, ln] = key.split('_').map(Number);
-    const lat0 = la * CELL_LAT, lat1 = (la + 1) * CELL_LAT;
-    const lng0 = ln * CELL_LNG, lng1 = (ln + 1) * CELL_LNG;
+function toggleMapLayer(key, enabled) {
+  state.layers[key] = enabled;
+  saveLocalState();
+  if (key === 'districts') {
+    districtBorderLayers.forEach(l => enabled ? l.addTo(map) : map.removeLayer(l));
+  } else if (key === 'notes') {
+    renderAllNotes();
+  } else if (key === 'friends') {
+    if (!enabled) {
+      friendMarkers.forEach(m => map.removeLayer(m));
+      if (friendFrontierLayer) map.removeLayer(friendFrontierLayer);
+    } else {
+      loadTrustedFriendsOverlay();
+    }
+  } else if (key === 'nav') {
+    if (navRouteLine) enabled ? navRouteLine.addTo(map) : map.removeLayer(navRouteLine);
+  }
+}
 
-    if (!state.revealedCells.has(`${la + 1}_${ln}`)) segments.push([[lat1, lng0], [lat1, lng1]]);
-    if (!state.revealedCells.has(`${la - 1}_${ln}`)) segments.push([[lat0, lng0], [lat0, lng1]]);
-    if (!state.revealedCells.has(`${la}_${ln - 1}`)) segments.push([[lat0, lng0], [lat1, lng0]]);
-    if (!state.revealedCells.has(`${la}_${ln + 1}`)) segments.push([[lat0, lng1], [lat1, lng1]]);
+function scheduleFogRender() {
+  if (fogRafScheduled || document.hidden) return;
+  fogRafScheduled = true;
+  requestAnimationFrame(() => {
+    fogRafScheduled = false;
+    drawFogOfWar();
   });
-
-  frontierLayer = L.polyline(segments, {
-    color: getActiveColor(),
-    weight: 2.2,
-    opacity: 0.85,
-    smoothFactor: 1.5
-  }).addTo(map);
-}
-
-async function detectLocationAndDistricts(manual = false) {
-  if (lastGeoLookupPos && !manual) {
-    if (haversineMeters(lastGeoLookupPos[0], lastGeoLookupPos[1], currentPos[0], currentPos[1]) < 450) return;
-  }
-  lastGeoLookupPos = [...currentPos];
-
-  try {
-    const nomRes = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${currentPos[0]}&lon=${currentPos[1]}&accept-language=ru`);
-    const nom = await nomRes.json();
-    if (nom && nom.address) {
-      const addr = nom.address;
-      const city = addr.city || addr.town || addr.state || 'Москва';
-      const district = addr.suburb || addr.city_district || addr.municipality || addr.village || 'Центральный';
-
-      state.currentCity = city;
-      state.currentDistrict = district;
-
-      if (nom.boundingbox && nom.boundingbox.length === 4) {
-        const [s, n, w, e] = nom.boundingbox.map(Number);
-        const hKm = haversineMeters(s, w, n, w) / 1000;
-        const wKm = haversineMeters(s, w, s, e) / 1000;
-        state.districtAreaKm2 = Math.max(1.5, hKm * wKm * 0.65);
-      }
-
-      if (!state.visitedDistricts[district]) {
-        state.visitedDistricts[district] = {
-          city, firstVisit: todayStr(), cells: 0, areaKm2: state.districtAreaKm2
-        };
-        showToast(`🧭 Открыт новый район: ${district}!`);
-      }
-      if (!state.visitedCities[city]) {
-        state.visitedCities[city] = {
-          firstVisit: todayStr(), cells: 0, areaKm2: CITY_AREAS_KM2[city] || 850
-        };
-      }
-      saveLocalState();
-      updateBuffsUI();
-      updateStatsUI();
-    }
-  } catch (_) {}
-
-  const borderQuery = `[out:json][timeout:10];relation["boundary"="administrative"]["admin_level"~"8|9"](around:3500,${currentPos[0]},${currentPos[1]});out geom;`;
-  for (const url of OVERPASS_MIRRORS) {
-    try {
-      const res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(borderQuery) });
-      if (!res.ok) continue;
-      const data = await res.json();
-      if (data && Array.isArray(data.elements)) {
-        districtBorderLayers.forEach(l => map.removeLayer(l));
-        districtBorderLayers = [];
-
-        data.elements.forEach(rel => {
-          const name = rel.tags?.name;
-          if (!rel.members) return;
-          rel.members.forEach(m => {
-            if (m.type === 'way' && m.geometry && m.geometry.length > 1) {
-              const pts = m.geometry.map(p => [p.lat, p.lon]);
-              const line = L.polyline(pts, {
-                color: '#94a3b8', weight: 1.5, opacity: 0.45, dashArray: '6, 8'
-              }).addTo(map);
-              districtBorderLayers.push(line);
-            }
-          });
-          if (name && rel.bounds) {
-            const cLat = (rel.bounds.minlat + rel.bounds.maxlat) / 2;
-            const cLng = (rel.bounds.minlon + rel.bounds.maxlon) / 2;
-            const lbl = L.marker([cLat, cLng], {
-              icon: L.divIcon({ className: '', html: `<span class="district-label">${name}</span>` }),
-              interactive: false
-            }).addTo(map);
-            districtBorderLayers.push(lbl);
-          }
-        });
-        break;
-      }
-    } catch (_) {}
-  }
-}
-
-async function scanOsmBuildings(manual = false) {
-  if (lastOsmScanPos && !manual) {
-    if (haversineMeters(lastOsmScanPos[0], lastOsmScanPos[1], currentPos[0], currentPos[1]) < 300) return;
-  }
-  lastOsmScanPos = [...currentPos];
-  if (manual) showToast('Обновление контуров зданий и границ...');
-
-  const query = `[out:json][timeout:10];way["building"](around:450,${currentPos[0]},${currentPos[1]});out geom;`;
-  for (const url of OVERPASS_MIRRORS) {
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 7000);
-      const res = await fetch(url, {
-        method: 'POST',
-        body: 'data=' + encodeURIComponent(query),
-        signal: controller.signal
-      });
-      clearTimeout(timer);
-      if (!res.ok) continue;
-
-      const data = await res.json();
-      if (data && Array.isArray(data.elements)) {
-        data.elements.forEach(el => {
-          if (el.geometry && el.geometry.length >= 3) {
-            state.osmCache.set(String(el.id), {
-              id: String(el.id),
-              coords: el.geometry.map(pt => [pt.lat, pt.lon])
-            });
-          }
-        });
-        if (manual) showToast(`Загружено зданий: ${state.osmCache.size}`);
-        return;
-      }
-    } catch (_) {}
-  }
-}
-
-function refreshMapData(manual = true) {
-  scanOsmBuildings(manual);
-  detectLocationAndDistricts(manual);
 }
 
 function resizeFogCanvas() {
   const c = document.getElementById('fogCanvas');
   c.width = window.innerWidth;
   c.height = window.innerHeight;
-  drawFogOfWar();
+  scheduleFogRender();
 }
 
 function cellCenter(key) {
@@ -409,7 +294,8 @@ function getRadarMultiplier() {
 }
 
 function getDistrictCompletionPct(districtName = state.currentDistrict) {
-  const distObj = state.visitedDistricts[districtName];
+  const clean = normalizeDistrictName(districtName);
+  const distObj = state.visitedDistricts[clean];
   if (!distObj) return 0;
   const area = distObj.areaKm2 || state.districtAreaKm2 || 6.6;
   return Math.min(100, (distObj.cells * CELL_AREA_KM2 / area) * 100);
@@ -422,14 +308,28 @@ function getCityCompletionPct(cityName = state.currentCity) {
   return Math.min(100, (cityObj.cells * CELL_AREA_KM2 / area) * 100);
 }
 
-// Базовый радиус = 3.2 микро-клетки (~32 клетки в круге вместо 4!)
-function revealAround(lat, lng, countTowardsDaily = true, deferRender = false) {
+// Сплошная интерполяция пути: если линия прошла через точки — гарантированно открываем 128 микро-ячеек вдоль всего пути!
+function revealPathSegment(lat1, lng1, lat2, lng2, countDaily = true, deferRender = false) {
+  const dist = haversineMeters(lat1, lng1, lat2, lng2);
+  const steps = Math.max(1, Math.ceil(dist / 8));
+  for (let s = 0; s <= steps; s++) {
+    const t = s / steps;
+    revealPointCircle(lat1 + (lat2 - lat1) * t, lng1 + (lng2 - lng1) * t, countDaily, true);
+  }
+  if (!deferRender) {
+    rebuildTerritoryFrontier();
+    scheduleFogRender();
+  }
+}
+
+// Базовый радиус = 6.35 микро-клетки (~128 клеток в круге!)
+function revealPointCircle(lat, lng, countTowardsDaily = true, deferRender = false) {
   const baseLat = Math.floor(lat / CELL_LAT);
   const baseLng = Math.floor(lng / CELL_LNG);
-  const radiusInCells = 3.2 * getRadarMultiplier();
+  const radiusInCells = 6.35 * getRadarMultiplier();
   const rCeil = Math.ceil(radiusInCells);
   const prevDistrictPct = getDistrictCompletionPct();
-  let newlyOpened = 0;
+  const newKeys = [];
 
   for (let dLat = -rCeil; dLat <= rCeil; dLat++) {
     for (let dLng = -rCeil; dLng <= rCeil; dLng++) {
@@ -437,143 +337,71 @@ function revealAround(lat, lng, countTowardsDaily = true, deferRender = false) {
       const k = `${baseLat + dLat}_${baseLng + dLng}`;
       if (!state.revealedCells.has(k)) {
         state.revealedCells.add(k);
-        newlyOpened++;
+        newKeys.push(k);
       }
     }
   }
 
-  if (newlyOpened > 0) {
-    if (!state.visitedDistricts[state.currentDistrict]) {
-      state.visitedDistricts[state.currentDistrict] = {
-        city: state.currentCity, firstVisit: todayStr(), cells: 0, areaKm2: state.districtAreaKm2
-      };
+  if (newKeys.length > 0) {
+    if (tripBuffer.suspicious) {
+      tripBuffer.cells.push(...newKeys);
+    } else if (state.currentDistrict && state.currentCity) {
+      creditCellsToLocation(newKeys.length, prevDistrictPct, countTowardsDaily);
     }
-    state.visitedDistricts[state.currentDistrict].cells += newlyOpened;
-
-    if (!state.visitedCities[state.currentCity]) {
-      state.visitedCities[state.currentCity] = {
-        firstVisit: todayStr(), cells: 0, areaKm2: CITY_AREAS_KM2[state.currentCity] || 850
-      };
-    }
-    state.visitedCities[state.currentCity].cells += newlyOpened;
-
-    if (countTowardsDaily) {
-      const gainedPct = Math.max(0, getDistrictCompletionPct() - prevDistrictPct);
-      state.daily.districtPctGain += gainedPct;
-      checkDailyGoalCompletion();
-    }
-
     if (!deferRender) {
       rebuildTerritoryFrontier();
-      drawFogOfWar();
+      scheduleFogRender();
     }
     saveLocalState();
   } else if (!deferRender) {
-    drawFogOfWar();
+    scheduleFogRender();
   }
 }
 
-function isPointInPolygon(lat, lng, poly) {
-  let inside = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const xi = poly[i][0], yi = poly[i][1];
-    const xj = poly[j][0], yj = poly[j][1];
-    const intersect = ((yi > lng) !== (yj > lng)) && (lat < (xj - xi) * (lng - yi) / (yj - yi + 1e-12) + xi);
-    if (intersect) inside = !inside;
+function creditCellsToLocation(cellCount, prevDistrictPct, countTowardsDaily) {
+  if (!state.currentDistrict || !state.currentCity) return;
+  if (!state.visitedDistricts[state.currentDistrict]) {
+    state.visitedDistricts[state.currentDistrict] = {
+      city: state.currentCity, firstVisit: todayStr(), cells: 0, areaKm2: state.districtAreaKm2
+    };
   }
-  return inside;
-}
+  state.visitedDistricts[state.currentDistrict].cells += cellCount;
 
-function polygonCenter(coords) {
-  let lat = 0, lng = 0;
-  coords.forEach(c => { lat += c[0]; lng += c[1]; });
-  return [lat / coords.length, lng / coords.length];
-}
+  if (!state.visitedCities[state.currentCity]) {
+    state.visitedCities[state.currentCity] = {
+      firstVisit: todayStr(), cells: 0, areaKm2: CITY_AREAS_KM2[state.currentCity] || 850
+    };
+  }
+  state.visitedCities[state.currentCity].cells += cellCount;
 
-function checkLoopCapture() {
-  if (trailPoints.length < 6) return;
-  const last = trailPoints[trailPoints.length - 1];
-
-  for (let i = 0; i < trailPoints.length - 5; i++) {
-    const distToStart = haversineMeters(last[0], last[1], trailPoints[i][0], trailPoints[i][1]);
-    if (distToStart <= 30) {
-      const loopCoords = trailPoints.slice(i);
-      let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
-      loopCoords.forEach(([la, ln]) => {
-        if (la < minLat) minLat = la;
-        if (la > maxLat) maxLat = la;
-        if (ln < minLng) minLng = ln;
-        if (ln > maxLng) maxLng = ln;
-      });
-      if ((maxLat - minLat) < 0.0002 && (maxLng - minLng) < 0.00032) return;
-
-      const prevDistrictPct = getDistrictCompletionPct();
-      const startLatIdx = Math.floor(minLat / CELL_LAT);
-      const endLatIdx = Math.floor(maxLat / CELL_LAT);
-      const startLngIdx = Math.floor(minLng / CELL_LNG);
-      const endLngIdx = Math.floor(maxLng / CELL_LNG);
-      let newlyOpened = 0;
-
-      for (let laI = startLatIdx; laI <= endLatIdx; laI++) {
-        for (let lnI = startLngIdx; lnI <= endLngIdx; lnI++) {
-          const k = `${laI}_${lnI}`;
-          const [cLat, cLng] = cellCenter(k);
-          if (!state.revealedCells.has(k) && isPointInPolygon(cLat, cLng, loopCoords)) {
-            state.revealedCells.add(k);
-            newlyOpened++;
-          }
-        }
-      }
-      if (newlyOpened > 0) {
-        if (state.visitedDistricts[state.currentDistrict]) state.visitedDistricts[state.currentDistrict].cells += newlyOpened;
-        if (state.visitedCities[state.currentCity]) state.visitedCities[state.currentCity].cells += newlyOpened;
-        state.daily.districtPctGain += Math.max(0, getDistrictCompletionPct() - prevDistrictPct);
-      }
-
-      const capturedIds = new Set(state.capturedBuildings.map(b => b.id));
-      let newlyCapturedBuildings = 0;
-
-      state.osmCache.forEach(b => {
-        if (capturedIds.has(b.id)) return;
-        const [cLat, cLng] = polygonCenter(b.coords);
-        const insideByCenter = isPointInPolygon(cLat, cLng, loopCoords);
-        const insideByVertex = b.coords.some(([vLat, vLng]) => isPointInPolygon(vLat, vLng, loopCoords));
-
-        if (insideByCenter || insideByVertex) {
-          state.capturedBuildings.push(b);
-          capturedIds.add(b.id);
-          drawCapturedBuilding(b.coords);
-          newlyCapturedBuildings++;
-        }
-      });
-
-      if (newlyCapturedBuildings > 0) {
-        state.daily.buildings += newlyCapturedBuildings;
-        const xpGain = newlyCapturedBuildings * 120 * getActiveXpMultiplier();
-        state.xp += xpGain;
-        showToast(`🏢 Захвачено зданий: ${newlyCapturedBuildings} (+${xpGain} XP)`);
-      } else {
-        state.capturedLoops.push(loopCoords);
-        drawCapturedLoop(loopCoords);
-        const xpGain = 35 * getActiveXpMultiplier();
-        state.xp += xpGain;
-        showToast(`Территория разведана (+${xpGain} XP)`);
-      }
-
-      trailPoints = [last];
-      routeLine.setLatLngs(trailPoints);
-      rebuildTerritoryFrontier();
-      checkDailyGoalCompletion();
-      saveLocalState();
-      drawFogOfWar();
-      updateStatsUI();
-      throttledCloudSync();
-      break;
-    }
+  if (countTowardsDaily) {
+    state.daily.districtPctGain += Math.max(0, getDistrictCompletionPct() - prevDistrictPct);
+    checkDailyGoalCompletion();
   }
 }
 
-// Чистый полупрозрачный туман (без странных артефактов) с точным вырезом по кругу
+// Viewport Culling для периметра территории
+function rebuildTerritoryFrontier() {
+  if (!map) return;
+  if (frontierLayer) { map.removeLayer(frontierLayer); frontierLayer = null; }
+  if (state.revealedCells.size === 0) return;
+
+  const segments = [];
+  state.revealedCells.forEach(key => {
+    const [la, ln] = key.split('_').map(Number);
+    const lat0 = la * CELL_LAT, lat1 = (la + 1) * CELL_LAT;
+    const lng0 = ln * CELL_LNG, lng1 = (ln + 1) * CELL_LNG;
+
+    if (!state.revealedCells.has(`${la + 1}_${ln}`)) segments.push([[lat1, lng0], [lat1, lng1]]);
+    if (!state.revealedCells.has(`${la - 1}_${ln}`)) segments.push([[lat0, lng0], [lat0, lng1]]);
+    if (!state.revealedCells.has(`${la}_${ln - 1}`)) segments.push([[lat0, lng0], [lat1, lng0]]);
+    if (!state.revealedCells.has(`${la}_${ln + 1}`)) segments.push([[lat0, lng1], [lat1, lng1]]);
+  });
+
+  frontierLayer = L.polyline(segments, { color: getActiveColor(), weight: 2.2, opacity: 0.85, smoothFactor: 1.8 }).addTo(map);
+}
+
+// Оптимизированный туман с Viewport Culling и LOD при отдалении
 function drawFogOfWar() {
   if (!map || document.hidden) return;
   const canvas = document.getElementById('fogCanvas');
@@ -586,907 +414,760 @@ function drawFogOfWar() {
 
   ctx.globalCompositeOperation = 'destination-out';
   const zoom = map.getZoom();
-  // Радиус выреза точно совпадает с радиусом 3.2 микро-ячеек (~40 метров на местности)
+  const bounds = map.getBounds().pad(0.15);
+  const minLa = Math.floor(bounds.getSouth() / CELL_LAT);
+  const maxLa = Math.ceil(bounds.getNorth() / CELL_LAT);
+  const minLn = Math.floor(bounds.getWest() / CELL_LNG);
+  const maxLn = Math.ceil(bounds.getEast() / CELL_LNG);
+
   const metersPerPx = 156543.03392 * Math.cos(currentPos[0] * Math.PI / 180) / Math.pow(2, zoom);
-  const radiusPx = Math.max(8, (42 * getRadarMultiplier()) / metersPerPx);
+  const radiusPx = Math.max(6, (40 * getRadarMultiplier()) / metersPerPx);
+  const stepSkip = zoom < 14 ? 3 : 1; // LOD при сильном отдалении
 
+  ctx.fillStyle = 'rgba(0,0,0,1)';
   state.revealedCells.forEach(key => {
-    const [lat, lng] = cellCenter(key);
-    const pt = map.latLngToContainerPoint([lat, lng]);
-    if (pt.x < -radiusPx || pt.y < -radiusPx || pt.x > canvas.width + radiusPx || pt.y > canvas.height + radiusPx) return;
+    const [la, ln] = key.split('_').map(Number);
+    if (la < minLa || la > maxLa || ln < minLn || ln > maxLn) return;
+    if (stepSkip > 1 && (Math.abs(la) % stepSkip !== 0 || Math.abs(ln) % stepSkip !== 0)) return;
 
-    ctx.fillStyle = 'rgba(0,0,0,1)';
+    const pt = map.latLngToContainerPoint([(la + 0.5) * CELL_LAT, (ln + 0.5) * CELL_LNG]);
     ctx.beginPath();
-    ctx.arc(pt.x, pt.y, radiusPx, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, radiusPx * (stepSkip > 1 ? 1.5 : 1), 0, Math.PI * 2);
     ctx.fill();
   });
 }
 
-// ==========================================
-// 2. ОБЩИЕ СЕРВЕРНЫЕ СУНДУКИ В SUPABASE (ЖИВУТ И УХОДЯТ БЕЗ ТЕБЯ)
-// ==========================================
-function rollChestRarity() {
-  const r = Math.random() * 100;
-  if (r < 75.0) return 'common';
-  if (r < 90.0) return 'rare';
-  if (r < 99.0) return 'epic';
-  if (r < 99.9) return 'legendary';
-  return 'mythic';
-}
-
-function getSectorKey(lat, lng) {
-  return `${Math.floor(lat / 0.009)}_${Math.floor(lng / 0.0155)}`;
-}
-
-// Синхронизируем живые серверные сундуки из таблицы fw_chests
-async function syncServerChestsWithin3Km(lat, lng) {
-  const nowIso = new Date().toISOString();
-  // Удаляем истекшие сундуки с сервера
-  await sb.from('fw_chests').delete().lt('expires_at', nowIso);
-
-  const baseSLat = Math.floor(lat / 0.009);
-  const baseSLng = Math.floor(lng / 0.0155);
-  const sectorKeys = [];
-
-  for (let dLat = -3; dLat <= 3; dLat++) {
-    for (let dLng = -3; dLng <= 3; dLng++) {
-      const sKey = `${baseSLat + dLat}_${baseSLng + dLng}`;
-      const cLat = (baseSLat + dLat + 0.5) * 0.009;
-      const cLng = (baseSLng + dLng + 0.5) * 0.0155;
-      if (haversineMeters(lat, lng, cLat, cLng) <= 3400) sectorKeys.push(sKey);
-    }
+// Геокодер без зашитого дефолтного "Лианозово"
+async function detectLocationAndDistricts(manual = false) {
+  if (lastGeoLookupPos && !manual) {
+    if (haversineMeters(lastGeoLookupPos[0], lastGeoLookupPos[1], currentPos[0], currentPos[1]) < 450) return;
   }
+  lastGeoLookupPos = [...currentPos];
 
-  const { data: existing } = await sb.from('fw_chests').select('*').in('sector_key', sectorKeys);
-  const serverChests = (existing || []).map(c => ({
-    id: c.id,
-    sectorKey: c.sector_key,
-    rarity: c.rarity,
-    lat: c.lat,
-    lng: c.lng,
-    expiresAt: new Date(c.expires_at).getTime()
-  }));
+  try {
+    const nomRes = await fetch(`https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${currentPos[0]}&lon=${currentPos[1]}&accept-language=ru`);
+    const nom = await nomRes.json();
+    if (nom && nom.address) {
+      const addr = nom.address;
+      const city = addr.city || addr.town || addr.state || '';
+      const rawDistrict = addr.suburb || addr.city_district || addr.municipality || addr.village || '';
+      const district = normalizeDistrictName(rawDistrict);
 
-  const toInsert = [];
-  sectorKeys.forEach(sKey => {
-    const inSec = serverChests.filter(c => c.sectorKey === sKey && c.expiresAt > Date.now());
-    const [sLat, sLng] = sKey.split('_').map(Number);
-    while (inSec.length < 2) {
-      const rarity = rollChestRarity();
-      const cfg = CHEST_TYPES[rarity];
-      const expiresAt = Date.now() + cfg.ttl;
-      const row = {
-        id: `srv_${sKey}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        sector_key: sKey,
-        rarity,
-        lat: (sLat + Math.random()) * 0.009,
-        lng: (sLng + Math.random()) * 0.0155,
-        expires_at: new Date(expiresAt).toISOString()
-      };
-      toInsert.push(row);
-      inSec.push({ id: row.id, sectorKey: sKey, rarity, lat: row.lat, lng: row.lng, expiresAt });
-      serverChests.push({ id: row.id, sectorKey: sKey, rarity, lat: row.lat, lng: row.lng, expiresAt });
-    }
-  });
+      if (city) state.currentCity = city;
+      if (district) state.currentDistrict = district;
 
-  if (toInsert.length > 0) {
-    await sb.from('fw_chests').insert(toInsert);
-  }
-
-  state.chests = serverChests.filter(c => c.expiresAt > Date.now());
-  renderChestsOnMap();
-}
-
-function checkRareChestProximityAlert(lat, lng) {
-  state.chests.forEach(c => {
-    if (c.rarity !== 'legendary' && c.rarity !== 'mythic') return;
-    if (state.alertedChests.has(c.id)) return;
-
-    const dist = haversineMeters(lat, lng, c.lat, c.lng);
-    if (dist <= 1000) {
-      state.alertedChests.add(c.id);
-      saveLocalState();
-      const title = c.rarity === 'mythic' ? '💎 МИФИЧЕСКИЙ СУНДУК РЯДОМ!' : '👑 ЛЕГЕНДАРНЫЙ СУНДУК РЯДОМ!';
-      showToast(`${title} (${Math.round(dist)} м)`);
-      if ('Notification' in window && Notification.permission === 'granted') {
-        try { new Notification(title, { body: `В ${Math.round(dist)} м от тебя! Успей забрать.` }); } catch (_) {}
+      if (nom.boundingbox && nom.boundingbox.length === 4) {
+        const [s, n, w, e] = nom.boundingbox.map(Number);
+        state.districtAreaKm2 = Math.max(1.5, (haversineMeters(s, w, n, w) / 1000) * (haversineMeters(s, w, s, e) / 1000) * 0.65);
       }
+
+      if (district && !state.visitedDistricts[district]) {
+        state.visitedDistricts[district] = { city: state.currentCity, firstVisit: todayStr(), cells: 0, areaKm2: state.districtAreaKm2 };
+        showToast(`🧭 Открыт район: ${district}`);
+      }
+      if (city && !state.visitedCities[city]) {
+        state.visitedCities[city] = { firstVisit: todayStr(), cells: 0, areaKm2: CITY_AREAS_KM2[city] || 850 };
+      }
+      saveLocalState();
+      updateBuffsUI();
+      updateStatsUI();
     }
-  });
+  } catch (_) {}
+
+  if (!state.layers.districts) return;
+  const borderQuery = `[out:json][timeout:10];relation["boundary"="administrative"]["admin_level"~"8|9"](around:3500,${currentPos[0]},${currentPos[1]});out geom;`;
+  for (const url of OVERPASS_MIRRORS) {
+    try {
+      const res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(borderQuery) });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (data && Array.isArray(data.elements)) {
+        districtBorderLayers.forEach(l => map.removeLayer(l));
+        districtBorderLayers = [];
+        data.elements.forEach(rel => {
+          const name = normalizeDistrictName(rel.tags?.name || '');
+          (rel.members || []).forEach(m => {
+            if (m.type === 'way' && m.geometry?.length > 1) {
+              const line = L.polyline(m.geometry.map(p => [p.lat, p.lon]), { color: '#94a3b8', weight: 1.5, opacity: 0.4, dashArray: '6, 8' });
+              if (state.layers.districts) line.addTo(map);
+              districtBorderLayers.push(line);
+            }
+          });
+          if (name && rel.bounds) {
+            const lbl = L.marker([(rel.bounds.minlat + rel.bounds.maxlat) / 2, (rel.bounds.minlon + rel.bounds.maxlon) / 2], {
+              icon: L.divIcon({ className: '', html: `<span class="district-label">${name}</span>` }), interactive: false
+            });
+            if (state.layers.districts) lbl.addTo(map);
+            districtBorderLayers.push(lbl);
+          }
+        });
+        break;
+      }
+    } catch (_) {}
+  }
 }
 
-async function adminSpawnChestNear() {
-  const rarity = document.getElementById('adminChestRarity').value;
-  const cfg = CHEST_TYPES[rarity];
-  const sKey = getSectorKey(currentPos[0], currentPos[1]);
-  const expiresAt = Date.now() + cfg.ttl;
-  const row = {
-    id: `adm_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
-    sector_key: sKey,
-    rarity,
-    lat: currentPos[0] + (Math.random() - 0.5) * 0.00035,
-    lng: currentPos[1] + (Math.random() - 0.5) * 0.00055,
-    expires_at: new Date(expiresAt).toISOString()
-  };
-  await sb.from('fw_chests').insert(row);
-  state.chests.push({ id: row.id, sectorKey: sKey, rarity, lat: row.lat, lng: row.lng, expiresAt });
-  renderChestsOnMap();
-  showToast(`Заспавнен ${cfg.name}`);
+async function scanOsmBuildings(manual = false) {
+  if (lastOsmScanPos && !manual && haversineMeters(lastOsmScanPos[0], lastOsmScanPos[1], currentPos[0], currentPos[1]) < 300) return;
+  lastOsmScanPos = [...currentPos];
+  const query = `[out:json][timeout:10];way["building"](around:450,${currentPos[0]},${currentPos[1]});out geom;`;
+  for (const url of OVERPASS_MIRRORS) {
+    try {
+      const res = await fetch(url, { method: 'POST', body: 'data=' + encodeURIComponent(query) });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (data?.elements) {
+        if (state.osmCache.size > 1500) state.osmCache.clear();
+        data.elements.forEach(el => {
+          if (el.geometry?.length >= 3) state.osmCache.set(String(el.id), { id: String(el.id), coords: el.geometry.map(pt => [pt.lat, pt.lon]) });
+        });
+        return;
+      }
+    } catch (_) {}
+  }
 }
 
-function renderChestsOnMap() {
-  if (!map) return;
-  const now = Date.now();
-  state.chests = state.chests.filter(c => c.expiresAt > now);
+function refreshMapData(manual = true) {
+  if (manual) showToast('Обновление карты и границ...');
+  scanOsmBuildings(manual);
+  detectLocationAndDistricts(manual);
+}
 
-  if (map.getZoom() < 13) {
-    Object.values(chestMarkers).forEach(m => map.removeLayer(m));
-    chestMarkers = {};
+function clearCurrentTrail() { trailPoints = [currentPos]; routeLine.setLatLngs(trailPoints); showToast('След очищен'); }
+function drawCapturedLoop(coords) {
+  const col = getActiveColor();
+  loopLayers.push(L.polygon(coords, { color: col, weight: 1, opacity: 0.3, dashArray: '4, 6', fillColor: col, fillOpacity: 0.08 }).addTo(map));
+}
+function drawCapturedBuilding(coords) {
+  const col = getActiveColor();
+  buildingLayers.push(L.polygon(coords, { color: col, weight: 2, opacity: 0.95, fillColor: col, fillOpacity: 0.45 }).addTo(map));
+}
+
+function isPointInPolygon(lat, lng, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1], xj = poly[j][0], yj = poly[j][1];
+    if (((yi > lng) !== (yj > lng)) && (lat < (xj - xi) * (lng - yi) / (yj - yi + 1e-12) + xi)) inside = !inside;
+  }
+  return inside;
+}
+
+function checkLoopCapture() {
+  if (trailPoints.length < 6 || tripBuffer.suspicious) return;
+  const last = trailPoints[trailPoints.length - 1];
+  for (let i = 0; i < trailPoints.length - 5; i++) {
+    if (haversineMeters(last[0], last[1], trailPoints[i][0], trailPoints[i][1]) <= 30) {
+      const loopCoords = trailPoints.slice(i);
+      let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
+      loopCoords.forEach(([la, ln]) => {
+        if (la < minLat) minLat = la; if (la > maxLat) maxLat = la;
+        if (ln < minLng) minLng = ln; if (ln > maxLng) maxLng = ln;
+      });
+      if ((maxLat - minLat) < 0.0002 && (maxLng - minLng) < 0.00032) return;
+
+      const prevPct = getDistrictCompletionPct();
+      let opened = 0;
+      for (let laI = Math.floor(minLat / CELL_LAT); laI <= Math.floor(maxLat / CELL_LAT); laI++) {
+        for (let lnI = Math.floor(minLng / CELL_LNG); lnI <= Math.floor(maxLng / CELL_LNG); lnI++) {
+          const k = `${laI}_${lnI}`;
+          const [cLat, cLng] = cellCenter(k);
+          if (!state.revealedCells.has(k) && isPointInPolygon(cLat, cLng, loopCoords)) { state.revealedCells.add(k); opened++; }
+        }
+      }
+      if (opened > 0) creditCellsToLocation(opened, prevPct, true);
+
+      const capturedIds = new Set(state.capturedBuildings.map(b => b.id));
+      let newB = 0;
+      state.osmCache.forEach(b => {
+        if (capturedIds.has(b.id)) return;
+        if (b.coords.some(([vLat, vLng]) => isPointInPolygon(vLat, vLng, loopCoords))) {
+          state.capturedBuildings.push(b); capturedIds.add(b.id); drawCapturedBuilding(b.coords); newB++;
+        }
+      });
+
+      if (newB > 0) {
+        state.daily.buildings += newB;
+        state.xp += newB * 120 * getActiveXpMultiplier();
+        showToast(`🏢 Захвачено зданий: ${newB}`);
+      } else {
+        state.capturedLoops.push(loopCoords);
+        drawCapturedLoop(loopCoords);
+        state.xp += 35 * getActiveXpMultiplier();
+      }
+      trailPoints = [last]; routeLine.setLatLngs(trailPoints);
+      rebuildTerritoryFrontier(); checkDailyGoalCompletion(); saveLocalState(); scheduleFogRender(); updateStatsUI();
+      break;
+    }
+  }
+}
+
+// ==========================================
+// 2. ПЕШИЙ НАВИГАТОР OSM (БЫСТРЫЙ / РАЗВЕДКА) И АВТОКОМПАС
+// ==========================================
+function openNavModal() {
+  document.getElementById('clearNavBtn').style.display = navDest ? 'block' : 'none';
+  openModal('navModal');
+}
+
+function setNavPriority(mode) {
+  navPriority = mode;
+  document.getElementById('navModeExplore').classList.toggle('active', mode === 'explore');
+  document.getElementById('navModeFast').classList.toggle('active', mode === 'fast');
+  if (navDest) buildPedestrianRoute(navDest.lat, navDest.lng, navDest.label);
+}
+
+function enableTapDestination() {
+  waitingTapDest = true;
+  closeModal('navModal');
+  showToast('Нажми в любую точку на карте для маршрута');
+}
+
+// Поиск ближайшего неразведанного пятна для круговой прогулки
+async function buildExploreLoopAround() {
+  closeModal('navModal');
+  let bestLat = currentPos[0] + 0.0028, bestLng = currentPos[1] + 0.0042, minKnown = 999;
+  for (let a = 0; a < 12; a++) {
+    const rad = (a * 30) * Math.PI / 180;
+    const tLat = currentPos[0] + Math.cos(rad) * 0.0032;
+    const tLng = currentPos[1] + Math.sin(rad) * 0.0052;
+    const bLa = Math.floor(tLat / CELL_LAT), bLn = Math.floor(tLng / CELL_LNG);
+    let known = 0;
+    for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) if (state.revealedCells.has(`${bLa + i}_${bLn + j}`)) known++;
+    if (known < minKnown) { minKnown = known; bestLat = tLat; bestLng = tLng; }
+  }
+  await buildPedestrianRoute(bestLat, bestLng, 'Разведка района');
+}
+
+async function buildPedestrianRoute(destLat, destLng, label = 'Цель') {
+  navDest = { lat: destLat, lng: destLng, label };
+  compassTarget = { lat: destLat, lng: destLng, label };
+  updateCompassUI();
+
+  try {
+    // В режиме разведки подбираем промежуточную точку через самую закрытую туманом зону по пути
+    let waypoints = `${currentPos[1]},${currentPos[0]};${destLng},${destLat}`;
+    if (navPriority === 'explore') {
+      const midLat = (currentPos[0] + destLat) / 2;
+      const midLng = (currentPos[1] + destLng) / 2;
+      const dLat = (destLng - currentPos[1]) * 0.22;
+      const dLng = -(destLat - currentPos[0]) * 0.22;
+      const c1 = [midLat + dLat, midLng + dLng];
+      const c2 = [midLat - dLat, midLng - dLng];
+      const score = ([la, ln]) => state.revealedCells.has(`${Math.floor(la / CELL_LAT)}_${Math.floor(ln / CELL_LNG)}`) ? 1 : 0;
+      const via = score(c1) <= score(c2) ? c1 : c2;
+      waypoints = `${currentPos[1]},${currentPos[0]};${via[1]},${via[0]};${destLng},${destLat}`;
+    }
+
+    const res = await fetch(`https://router.project-osrm.org/route/v1/foot/${waypoints}?overview=full&geometries=geojson`);
+    const data = await res.json();
+    if (data.routes?.[0]) {
+      const r = data.routes[0];
+      const coords = r.geometry.coordinates.map(([ln, la]) => [la, ln]);
+      if (navRouteLine) map.removeLayer(navRouteLine);
+      navRouteLine = L.polyline(coords, { color: '#38bdf8', weight: 5, opacity: 0.85, dashArray: '8, 8' });
+      if (state.layers.nav) navRouteLine.addTo(map);
+      showToast(`🧭 Маршрут (${navPriority === 'explore' ? 'Разведка' : 'Быстрый'}): ${Math.round(r.distance)} м`);
+    }
+  } catch (_) {
+    showToast('Компас наведён напрямую на цель');
+  }
+}
+
+function clearNavAndCompass() {
+  navDest = null;
+  compassTarget = null;
+  if (navRouteLine) { map.removeLayer(navRouteLine); navRouteLine = null; }
+  document.getElementById('compassPill').style.display = 'none';
+}
+
+function updateCompassUI() {
+  const pill = document.getElementById('compassPill');
+  if (!compassTarget) { pill.style.display = 'none'; return; }
+  const dist = Math.round(haversineMeters(currentPos[0], currentPos[1], compassTarget.lat, compassTarget.lng));
+  if (dist < 20) {
+    showToast(`🎯 Вы прибыли: ${compassTarget.label}!`);
+    clearNavAndCompass();
     return;
   }
+  const y = Math.sin((compassTarget.lng - currentPos[1]) * Math.PI / 180) * Math.cos(compassTarget.lat * Math.PI / 180);
+  const x = Math.cos(currentPos[0] * Math.PI / 180) * Math.sin(compassTarget.lat * Math.PI / 180) -
+            Math.sin(currentPos[0] * Math.PI / 180) * Math.cos(compassTarget.lat * Math.PI / 180) * Math.cos((compassTarget.lng - currentPos[1]) * Math.PI / 180);
+  const bearing = (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
+  const relAngle = (bearing - deviceHeading + 360) % 360;
 
-  const visibleChests = state.chests.filter(c => haversineMeters(currentPos[0], currentPos[1], c.lat, c.lng) <= 3000);
-  const visibleIds = new Set(visibleChests.map(c => c.id));
-
-  Object.keys(chestMarkers).forEach(id => {
-    if (!visibleIds.has(id)) {
-      map.removeLayer(chestMarkers[id]);
-      delete chestMarkers[id];
-    }
-  });
-
-  visibleChests.forEach(c => {
-    if (chestMarkers[c.id]) return;
-    const cfg = CHEST_TYPES[c.rarity];
-    const minsLeft = Math.max(1, Math.round((c.expiresAt - now) / 60000));
-    const icon = L.divIcon({
-      className: '',
-      html: `<div class="chest-pin ${cfg.css}">${cfg.icon}</div>`,
-      iconSize: [28, 28],
-      iconAnchor: [14, 14]
-    });
-    const m = L.marker([c.lat, c.lng], { icon })
-      .bindPopup(`<b>${cfg.name}</b><br>Исчезнет через ~${minsLeft} мин<br><small>Подойди на 28 м</small>`)
-      .addTo(map);
-    chestMarkers[c.id] = m;
-  });
-}
-
-async function checkChestPickup(lat, lng) {
-  let opened = null;
-  state.chests = state.chests.filter(c => {
-    if (opened) return true;
-    if (haversineMeters(lat, lng, c.lat, c.lng) <= 28) {
-      opened = c;
-      return false;
-    }
-    return true;
-  });
-
-  if (opened) {
-    await sb.from('fw_chests').delete().eq('id', opened.id);
-    openChestReward(opened);
-    syncServerChestsWithin3Km(lat, lng);
-  }
-}
-
-function addStyleShard(tier) {
-  state.styleShards[tier] = (state.styleShards[tier] || 0) + 1;
-  if (state.styleShards[tier] >= 3 && !state.unlockedStyles.includes(tier)) {
-    state.unlockedStyles.push(tier);
-    return `🎨 Собрано 3/3 осколков — открыт стиль «${STYLE_CONFIG[tier].name}»!`;
-  }
-  return `🧩 Осколок стиля «${STYLE_CONFIG[tier].name}» (${state.styleShards[tier]}/3)`;
-}
-
-function activateRadarBuff(minutes) {
-  state.buffs.radarUntil = Math.max(Date.now(), state.buffs.radarUntil) + minutes * 60 * 1000;
-  drawFogOfWar();
-  return `📡 Радар (радиус ×2) на ${minutes} мин`;
-}
-
-function activateXpBuff(mult, minutes) {
-  state.buffs.xpMult = Math.max(state.buffs.xpMult, mult);
-  state.buffs.xpUntil = Math.max(Date.now(), state.buffs.xpUntil) + minutes * 60 * 1000;
-  return `⚡ Буст опыта x${mult} XP на ${minutes} мин`;
-}
-
-const ROULETTE_POOLS = {
-  common: [
-    { icon: '🧩', label: 'Осколок Обычн.', tier: 'tier-common' },
-    { icon: '🧊', label: 'Заморозка', tier: 'tier-freeze' },
-    { icon: '⚡', label: 'x2 XP (10м)', tier: 'tier-buff' }
-  ],
-  rare: [
-    { icon: '🧩', label: 'Осколок Редк.', tier: 'tier-rare' },
-    { icon: '🔮', label: 'Осколок Эпик', tier: 'tier-epic' },
-    { icon: '📡', label: 'Радар (10м)', tier: 'tier-buff' },
-    { icon: '⚡', label: 'x2 XP (10м)', tier: 'tier-buff' }
-  ],
-  epic: [
-    { icon: '🔮', label: 'Осколок Эпик', tier: 'tier-epic' },
-    { icon: '📡', label: 'Радар (10м)', tier: 'tier-buff' },
-    { icon: '🛰️', label: 'Радар (15м)', tier: 'tier-buff' }
-  ]
-};
-
-function runChestRoulette(rarity, winCard, rewardTexts) {
-  const wrap = document.getElementById('rouletteWrap');
-  const track = document.getElementById('rouletteTrack');
-  const list = document.getElementById('lootItemsList');
-  const btn = document.getElementById('lootClaimBtn');
-  const title = document.getElementById('lootTitle');
-
-  wrap.style.display = 'block';
-  list.style.display = 'none';
-  btn.style.display = 'none';
-  title.textContent = 'Крутим награду...';
-
-  const pool = ROULETTE_POOLS[rarity];
-  const cards = Array.from({ length: 45 }, (_, i) => i === 38 ? winCard : pool[Math.floor(Math.random() * pool.length)]);
-
-  track.style.transition = 'none';
-  track.style.transform = 'translateX(0px)';
-  track.innerHTML = cards.map((c, idx) => `
-    <div class="r-card ${c.tier}" id="rcard_${idx}">
-      <div class="r-card-icon">${c.icon}</div>
-      <div class="r-card-name">${c.label}</div>
-    </div>
-  `).join('');
-
-  openModal('lootModal');
-
-  requestAnimationFrame(() => {
-    const wrapWidth = wrap.offsetWidth || 320;
-    const jitter = (Math.random() - 0.5) * 34;
-    const targetX = (38 * 92 + 42) - (wrapWidth / 2) + jitter + 10;
-
-    requestAnimationFrame(() => {
-      track.style.transition = 'transform 3.2s cubic-bezier(0.12, 0.85, 0.22, 1)';
-      track.style.transform = `translateX(-${targetX}px)`;
-    });
-  });
-
-  setTimeout(() => {
-    document.getElementById('rcard_38')?.classList.add('winner');
-    title.textContent = `${CHEST_TYPES[rarity].icon} Выпало!`;
-    list.innerHTML = rewardTexts.map(r => `<div class="loot-row">${r}</div>`).join('');
-    list.style.display = 'flex';
-    btn.style.display = 'block';
-  }, 3300);
-}
-
-function openChestReward(chest) {
-  const rewards = [];
-  let winCard = null;
-  const roll = Math.random() * 100;
-
-  if (chest.rarity === 'common') {
-    if (roll < 75) {
-      rewards.push(addStyleShard('common'));
-      winCard = { icon: '🧩', label: 'Осколок Обычн.', tier: 'tier-common' };
-    } else if (roll < 90) {
-      state.streakFreezes += 1;
-      rewards.push('🧊 Заморозка стрика (+1 шт.)');
-      winCard = { icon: '🧊', label: 'Заморозка', tier: 'tier-freeze' };
-    } else {
-      rewards.push(activateXpBuff(2, 10));
-      winCard = { icon: '⚡', label: 'x2 XP (10м)', tier: 'tier-buff' };
-    }
-  } else if (chest.rarity === 'rare') {
-    if (roll < 50) {
-      rewards.push(addStyleShard('rare'));
-      winCard = { icon: '🧩', label: 'Осколок Редк.', tier: 'tier-rare' };
-    } else if (roll < 60) {
-      rewards.push(addStyleShard('epic'));
-      winCard = { icon: '🔮', label: 'Осколок Эпик', tier: 'tier-epic' };
-    } else if (roll < 85) {
-      rewards.push(activateRadarBuff(10));
-      winCard = { icon: '📡', label: 'Радар (10м)', tier: 'tier-buff' };
-    } else {
-      rewards.push(activateXpBuff(2, 10));
-      winCard = { icon: '⚡', label: 'x2 XP (10м)', tier: 'tier-buff' };
-    }
-  } else if (chest.rarity === 'epic') {
-    if (roll < 40) {
-      rewards.push(addStyleShard('epic'));
-      winCard = { icon: '🔮', label: 'Осколок Эпик', tier: 'tier-epic' };
-    } else if (roll < 80) {
-      rewards.push(activateRadarBuff(10));
-      winCard = { icon: '📡', label: 'Радар (10м)', tier: 'tier-buff' };
-    } else {
-      rewards.push(activateRadarBuff(15));
-      winCard = { icon: '🛰️', label: 'Радар (15м)', tier: 'tier-buff' };
-    }
-  } else if (chest.rarity === 'legendary') {
-    if (!state.unlockedStyles.includes('legendary')) state.unlockedStyles.push('legendary');
-    rewards.push(`👑 Стиль «${STYLE_CONFIG.legendary.name}» разблокирован!`);
-    rewards.push(activateRadarBuff(10));
-    rewards.push(activateXpBuff(3, 5));
-    state.streakFreezes += 1;
-    rewards.push('🧊 Заморозка стрика (+1 шт.)');
-  } else if (chest.rarity === 'mythic') {
-    state.mythicRadarShards += 1;
-    rewards.push(`💎 Секретный Мифик-осколок (${state.mythicRadarShards}/3)${state.mythicRadarShards >= 3 ? ' — РАДИУС ×1.5 НАВСЕГДА!' : ''}`);
-    if (!state.unlockedStyles.includes('mythic')) state.unlockedStyles.push('mythic');
-    rewards.push(`🔥 Стиль «${STYLE_CONFIG.mythic.name}» разблокирован!`);
-    rewards.push(activateRadarBuff(20));
-    rewards.push(activateXpBuff(2, 30));
-    state.streakFreezes += 1;
-    rewards.push('🧊 Заморозка стрика (+1 шт.)');
-  }
-
-  saveLocalState();
-  updateStatsUI();
-  updateBuffsUI();
-  syncCloudProfileOnly(false);
-
-  const cfg = CHEST_TYPES[chest.rarity];
-  document.getElementById('lootRarityBadge').textContent = cfg.name.toUpperCase();
-
-  if (winCard) {
-    runChestRoulette(chest.rarity, winCard, rewards);
-  } else {
-    document.getElementById('rouletteWrap').style.display = 'none';
-    document.getElementById('lootTitle').textContent = `${cfg.icon} Джекпот! Полный набор получен`;
-    document.getElementById('lootItemsList').innerHTML = rewards.map(r => `<div class="loot-row">${r}</div>`).join('');
-    document.getElementById('lootItemsList').style.display = 'flex';
-    document.getElementById('lootClaimBtn').style.display = 'block';
-    openModal('lootModal');
-  }
+  document.getElementById('compassArrow').style.transform = `rotate(${relAngle}deg)`;
+  document.getElementById('compassText').textContent = `${compassTarget.label}: ${dist} м`;
+  pill.style.display = 'flex';
 }
 
 // ==========================================
-// 3. ЭНЕРГОСБЕРЕЖЕНИЕ, УЛЬТРА-РЕЖИМ И GPS
+// 3. GPS, БУФЕРНЫЙ АНТИЧИТ ОТ ТРАНСПОРТА И ЭНЕРГОСБЕРЕЖЕНИЕ
 // ==========================================
-function changeBatteryMode(mode) {
-  state.batteryMode = mode;
-  saveLocalState();
-  applyBatteryModeUI();
-  syncCloudProfileOnly(false);
-
-  if (mode === 'ultra') {
-    ultraWalkingActive = false;
-    stopGpsWatcher();
-    showToast('Ультра-режим: GPS выключен до старта прогулки');
-  } else {
-    startGpsWatcher();
-    showToast(mode === 'saver' ? 'Включено энергосбережение фона' : 'Включён обычный режим');
-  }
-}
-
-function applyBatteryModeUI() {
-  const ultraBar = document.getElementById('ultraWalkBar');
-  const dot = document.getElementById('gpsDot');
-  if (state.batteryMode === 'ultra') {
-    ultraBar.style.display = 'block';
-    if (!ultraWalkingActive) {
-      dot.classList.add('paused');
-      document.getElementById('gpsStatus').textContent = 'Ультра-режим (GPS пауза)';
-    }
-  } else {
-    ultraBar.style.display = 'none';
-    dot.classList.remove('paused');
-  }
-}
-
-function toggleUltraWalk() {
-  const btn = document.getElementById('ultraWalkBtn');
-  const dot = document.getElementById('gpsDot');
-  if (!ultraWalkingActive) {
-    ultraWalkingActive = true;
-    btn.classList.add('recording');
-    btn.textContent = '■ Завершить прогулку';
-    dot.classList.remove('paused');
-    startGpsWatcher();
-    showToast('Прогулка запущена — GPS активен');
-  } else {
-    ultraWalkingActive = false;
-    btn.classList.remove('recording');
-    btn.textContent = '▶ Начать прогулку (Ультра-режим)';
-    dot.classList.add('paused');
-    document.getElementById('gpsStatus').textContent = 'Ультра-режим (GPS пауза)';
-    stopGpsWatcher();
-    syncCloudProfileOnly(true);
-  }
-}
-
-function stopGpsWatcher() {
-  if (gpsWatchId !== null && 'geolocation' in navigator) {
-    navigator.geolocation.clearWatch(gpsWatchId);
-    gpsWatchId = null;
-  }
-}
+let lastGpsTimestamp = Date.now();
 
 function startGpsWatcher() {
   if (state.batteryMode === 'ultra' && !ultraWalkingActive && !simMode) return;
   if (!('geolocation' in navigator)) return;
-  stopGpsWatcher();
+  if (gpsWatchId !== null) navigator.geolocation.clearWatch(gpsWatchId);
 
   gpsWatchId = navigator.geolocation.watchPosition(
     (pos) => {
       if (simMode) return;
       const acc = pos.coords.accuracy || 50;
-
       if (!hasInitialGpsFix) {
         hasInitialGpsFix = true;
         currentPos = [pos.coords.latitude, pos.coords.longitude];
         playerMarker.setLatLng(currentPos);
-        trailPoints = [currentPos];
-        routeLine.setLatLngs(trailPoints);
+        trailPoints = [currentPos]; routeLine.setLatLngs(trailPoints);
         map.setView(currentPos, 16);
-        revealAround(currentPos[0], currentPos[1], false, false);
+        revealPointCircle(currentPos[0], currentPos[1], false, false);
         syncServerChestsWithin3Km(currentPos[0], currentPos[1]);
         refreshMapData(false);
         updateStatsUI();
         return;
       }
-
       if (acc > 65) return;
 
-      // В режиме Энергосбережения при выключенном экране пишем только путь без отрисовки
       if (state.batteryMode === 'saver' && document.hidden) {
-        recordBackgroundSaverPoint(pos.coords.latitude, pos.coords.longitude);
+        pendingBgPoints.push([pos.coords.latitude, pos.coords.longitude]);
         return;
       }
-
-      document.getElementById('gpsStatus').textContent = `${state.currentDistrict} (±${Math.round(acc)}м)`;
+      document.getElementById('gpsStatus').textContent = `${state.currentDistrict || 'GPS'} (±${Math.round(acc)}м)`;
       updatePosition(pos.coords.latitude, pos.coords.longitude, false);
     },
-    () => {
-      if (!simMode) document.getElementById('gpsStatus').textContent = 'Ожидание GPS';
-    },
+    () => { if (!simMode) document.getElementById('gpsStatus').textContent = 'Ожидание GPS'; },
     { enableHighAccuracy: true, maximumAge: 2500, timeout: 10000 }
   );
-}
-
-// Запись точек в энергосберегающем фоне (раскроется 1 входом при открытии приложения)
-function recordBackgroundSaverPoint(lat, lng) {
-  const dist = haversineMeters(currentPos[0], currentPos[1], lat, lng);
-  if (dist < 6 || dist > 500) return;
-
-  currentPos = [lat, lng];
-  state.totalDist += dist;
-  state.daily.distM += dist;
-  state.xp += Math.round(dist * getActiveXpMultiplier());
-  pendingBgPoints.push([lat, lng]);
-  if (dist >= 12) checkRareChestProximityAlert(lat, lng);
-  saveLocalState();
-}
-
-// При разворачивании приложения из фона — одним махом рисуем всё вокруг накопленного пути!
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) {
-    if (pendingBgPoints.length > 0) {
-      const pts = [...pendingBgPoints];
-      pendingBgPoints = [];
-      pts.forEach(([la, ln], idx) => {
-        revealAround(la, ln, true, idx < pts.length - 1);
-        trailPoints.push([la, ln]);
-        checkChestPickup(la, ln);
-      });
-      playerMarker.setLatLng(currentPos);
-      routeLine.setLatLngs(trailPoints);
-      checkLoopCapture();
-      rebuildTerritoryFrontier();
-      checkDailyGoalCompletion();
-      updateStatsUI();
-      showToast(`🔋 Отрисовано ${pts.length} точек из фонового пути`);
-    }
-    drawFogOfWar();
-    renderChestsOnMap();
-  }
-});
-
-function checkDailyGoalCompletion() {
-  if (state.daily.date !== todayStr()) {
-    state.daily = { date: todayStr(), distM: 0, districtPctGain: 0, buildings: 0, completed: false };
-  }
-  if (!state.daily.completed && (state.daily.distM >= 3000 || state.daily.districtPctGain >= 0.5 || state.daily.buildings >= 1)) {
-    state.daily.completed = true;
-    state.streakDays += 1;
-    state.xp += 250;
-    showToast(`🔥 День засчитан! Серия: ${state.streakDays} дн. (+250 XP)`);
-    syncCloudProfileOnly(false);
-  }
-}
-
-function getActiveXpMultiplier() {
-  if (Date.now() < state.buffs.xpUntil) return state.buffs.xpMult;
-  state.buffs.xpMult = 1;
-  return 1;
-}
-
-function updateBuffsUI() {
-  const bar = document.getElementById('buffsBar');
-  const now = Date.now();
-  const chips = [`<div class="buff-chip">📍 ${state.currentDistrict}: ${getDistrictCompletionPct().toFixed(2)}%</div>`];
-
-  if (state.mythicRadarShards >= 3) chips.push(`<div class="buff-chip">💎 Мифик-Радар ×1.5</div>`);
-  if (now < state.buffs.radarUntil) {
-    const sec = Math.ceil((state.buffs.radarUntil - now) / 1000);
-    chips.push(`<div class="buff-chip">📡 Радар ×2 (${Math.floor(sec/60)}:${String(sec%60).padStart(2,'0')})</div>`);
-  }
-  if (now < state.buffs.xpUntil) {
-    const sec = Math.ceil((state.buffs.xpUntil - now) / 1000);
-    chips.push(`<div class="buff-chip">⚡ x${state.buffs.xpMult} XP (${Math.floor(sec/60)}:${String(sec%60).padStart(2,'0')})</div>`);
-  }
-  bar.innerHTML = chips.join('');
-}
-
-setInterval(() => {
-  updateBuffsUI();
-  renderChestsOnMap(); // Просроченные сундуки исчезают точно по таймеру
-}, 5000);
-
-function haversineMeters(lat1, lon1, lat2, lon2) {
-  const R = 6371000;
-  const dLat = (lat2 - lat1) * Math.PI / 180;
-  const dLon = (lon2 - lon1) * Math.PI / 180;
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
 function updatePosition(lat, lng, isTeleport = false) {
   const prev = currentPos;
   const dist = haversineMeters(prev[0], prev[1], lat, lng);
+  const now = Date.now();
+  const dtSec = Math.max(1, (now - lastGpsTimestamp) / 1000);
+  lastGpsTimestamp = now;
+
   if (!isTeleport && dist < 4) return;
+  const speedKmh = (dist / dtSec) * 3.6;
+
+  // Буферная проверка на транспорт (> 22 км/ч): путь рисуется, но ждёт подтверждения долгой ходьбы после выхода
+  if (!isTeleport && !simMode) {
+    if (speedKmh > 22) {
+      if (!tripBuffer.suspicious) {
+        tripBuffer.suspicious = true;
+        tripBuffer.walkedAfterMeters = 0;
+        tripBuffer.walkedAfterStart = 0;
+        showToast('🚌 Похоже на транспорт — ждём пешую прогулку для подтверждения');
+      } else {
+        // Снова поехал после остановки — сбрасываем счётчик пешего выхода!
+        tripBuffer.walkedAfterMeters = 0;
+        tripBuffer.walkedAfterStart = 0;
+      }
+    } else if (tripBuffer.suspicious) {
+      if (speedKmh <= 12) {
+        if (!tripBuffer.walkedAfterStart) tripBuffer.walkedAfterStart = now;
+        tripBuffer.walkedAfterMeters += dist;
+        // Подтверждение: прошёл пешком минимум 250 м и дольше 3 минут в новом месте
+        if (tripBuffer.walkedAfterMeters >= 250 && (now - tripBuffer.walkedAfterStart) >= 180000) {
+          const prevPct = getDistrictCompletionPct();
+          creditCellsToLocation(tripBuffer.cells.length, prevPct, true);
+          state.totalDist += tripBuffer.distM;
+          state.daily.distM += tripBuffer.distM;
+          state.xp += tripBuffer.xp;
+          tripBuffer = { suspicious: false, cells: [], distM: 0, xp: 0, walkedAfterMeters: 0, walkedAfterStart: 0 };
+          showToast('✅ Пешая прогулка подтверждена, отрезок засчитан!');
+        }
+      }
+      // Если стоял на остановке > 10 мин без прогулки — аннулируем поездку
+      if (tripBuffer.walkedAfterStart && (now - tripBuffer.walkedAfterStart) > 600000 && tripBuffer.walkedAfterMeters < 250) {
+        tripBuffer.cells.forEach(k => state.revealedCells.delete(k));
+        tripBuffer = { suspicious: false, cells: [], distM: 0, xp: 0, walkedAfterMeters: 0, walkedAfterStart: 0 };
+        rebuildTerritoryFrontier();
+        showToast('🚌 Отрезок поездки на транспорте аннулирован');
+      }
+    }
+  }
 
   currentPos = [lat, lng];
   playerMarker.setLatLng(currentPos);
+  updateCompassUI();
 
-  revealAround(lat, lng, !isTeleport, false);
-  checkChestPickup(lat, lng);
-  refreshMapData(false);
-
-  if (!isTeleport && dist >= 4 && dist < 500) {
-    state.totalDist += dist;
-    state.daily.distM += dist;
-    state.xp += Math.round(dist * getActiveXpMultiplier());
-    checkDailyGoalCompletion();
-    saveLocalState();
-
+  if (!isTeleport) {
+    revealPathSegment(prev[0], prev[1], lat, lng, !tripBuffer.suspicious, false);
+    const xpAdd = Math.round(dist * getActiveXpMultiplier());
+    if (tripBuffer.suspicious) {
+      tripBuffer.distM += dist;
+      tripBuffer.xp += xpAdd;
+    } else {
+      state.totalDist += dist;
+      state.daily.distM += dist;
+      state.xp += xpAdd;
+      checkDailyGoalCompletion();
+    }
     if (dist >= 12) checkRareChestProximityAlert(lat, lng);
-
     trailPoints.push(currentPos);
     routeLine.setLatLngs(trailPoints);
     checkLoopCapture();
-    throttledCloudSync();
-  } else if (isTeleport) {
+  } else {
+    revealPointCircle(lat, lng, false, false);
     trailPoints = [currentPos];
     routeLine.setLatLngs(trailPoints);
     syncServerChestsWithin3Km(lat, lng);
   }
-  updateStatsUI();
-}
 
-function centerOnPlayer() { map.setView(currentPos, 17, { animate: true }); }
-
-function updateStatsUI() {
-  const distPct = getDistrictCompletionPct();
-  document.getElementById('statDist').textContent = `${(state.totalDist / 1000).toFixed(2)} км`;
-  document.getElementById('statObjects').textContent = `${state.capturedBuildings.length} / ${distPct.toFixed(1)}%`;
-  const lvl = Math.max(1, Math.floor(state.xp / 500) + 1);
-  document.getElementById('statLevel').textContent = `${lvl} LVL`;
-  document.getElementById('streakCount').textContent = state.streakDays;
-  document.getElementById('freezeCount').textContent = state.streakFreezes;
-
-  const kmToday = (state.daily.distM / 1000).toFixed(2);
-  const pctGainToday = state.daily.districtPctGain.toFixed(2);
-  document.getElementById('dailyGoalLabel').textContent = `Сегодня: ${kmToday} / 3.00 км или +${pctGainToday}% / 0.50% района`;
-
-  const pctDist = Math.min(100, (state.daily.distM / 3000) * 100);
-  const pctArea = Math.min(100, (state.daily.districtPctGain / 0.5) * 100);
-  const bestPct = state.daily.completed ? 100 : Math.max(pctDist, pctArea);
-  document.getElementById('dailyBarFill').style.width = `${bestPct}%`;
-
-  const badge = document.getElementById('dailyGoalStatus');
-  if (state.daily.completed) {
-    badge.textContent = 'День засчитан ✓';
-    badge.classList.add('done');
-  } else {
-    badge.textContent = `${Math.round(bestPct)}%`;
-    badge.classList.remove('done');
-  }
-}
-
-// ==========================================
-// 4. ПАСПОРТ РАЙОНОВ, СМЕНА ПАРОЛЯ И ЛИДЕРБОРД ПО ГОРОДАМ
-// ==========================================
-function handleHeaderUserClick() {
-  if (userProfile) openProfileModal();
-  else openModal('authModal');
-}
-
-function openProfileModal() {
-  document.getElementById('profName').textContent = userProfile ? userProfile.username : 'Гость';
-  document.getElementById('profCityBadge').textContent = `${state.currentCity} • ${state.currentDistrict}`;
-  document.getElementById('profCityPct').textContent = `${getCityCompletionPct().toFixed(3)}%`;
-  document.getElementById('profDistPct').textContent = `${getDistrictCompletionPct().toFixed(2)}%`;
-  document.getElementById('lbModeSelect').value = String(state.leaderboardMode);
-  document.getElementById('batteryModeSelect').value = state.batteryMode;
-
-  document.getElementById('changePassSection').style.display = userProfile ? 'block' : 'none';
-  document.getElementById('logoutBtn').style.display = userProfile ? 'inline-block' : 'none';
-
-  const entries = Object.entries(state.visitedDistricts);
-  document.getElementById('visitedCount').textContent = entries.length;
-
-  const list = document.getElementById('visitedDistrictsList');
-  if (!entries.length) {
-    list.innerHTML = '<div class="dim-txt">Пройдись по улице, чтобы открыть первый район.</div>';
-  } else {
-    list.innerHTML = entries
-      .map(([name, info]) => {
-        const pct = Math.min(100, ((info.cells || 0) * CELL_AREA_KM2 / (info.areaKm2 || 6.6)) * 100);
-        return { name, city: info.city || '', pct };
-      })
-      .sort((a, b) => b.pct - a.pct)
-      .map(item => `
-        <div class="visited-row">
-          <div><b>${item.name}</b> <span class="dim-txt">(${item.city})</span></div>
-          <span class="mono" style="color:var(--accent);font-weight:800;">${item.pct.toFixed(2)}%</span>
-        </div>
-      `).join('');
-  }
-  openModal('profileModal');
-}
-
-async function handleChangePassword(e) {
-  e.preventDefault();
-  if (!userProfile) return;
-  const oldPass = document.getElementById('oldPassInp').value.trim();
-  const newPass = document.getElementById('newPassInp').value.trim();
-
-  const oldSecHash = await hashPasswordSecure(oldPass);
-  const oldLegHash = btoa(unescape(encodeURIComponent(oldPass)));
-
-  if (userProfile.password_hash !== oldSecHash && userProfile.password_hash !== oldLegHash) {
-    return showToast('Старый пароль введён неверно');
-  }
-
-  const newSecHash = await hashPasswordSecure(newPass);
-  const { error } = await sb.from('fw_profiles').update({ password_hash: newSecHash }).eq('id', userProfile.id);
-  if (error) return showToast('Ошибка обновления: ' + error.message);
-
-  userProfile.password_hash = newSecHash;
-  document.getElementById('oldPassInp').value = '';
-  document.getElementById('newPassInp').value = '';
-  showToast('Пароль успешно изменён!');
-}
-
-function updateLeaderboardVisibility() {
-  document.getElementById('lbHeaderBtn').style.display = state.leaderboardMode > 0 ? 'inline-block' : 'none';
-}
-
-function changeLeaderboardMode(mode) {
-  state.leaderboardMode = mode;
-  if (mode > 0) currentLbTab = mode;
+  checkChestPickup(lat, lng);
+  refreshMapData(false);
   saveLocalState();
-  updateLeaderboardVisibility();
-  syncCloudProfileOnly(false);
-  showToast(mode === 0 ? 'Лидерборд скрыт' : 'Рейтинг включён!');
+  updateStatsUI();
+
+  // Автоперестроение навигатора при отклонении > 45 м
+  if (navDest && navRouteLine) {
+    const pts = navRouteLine.getLatLngs();
+    const minD = pts.reduce((m, p) => Math.min(m, haversineMeters(lat, lng, p.lat, p.lng)), 9999);
+    if (minD > 45) buildPedestrianRoute(navDest.lat, navDest.lng, navDest.label);
+  }
 }
 
-async function openLeaderboard() {
-  if (state.leaderboardMode === 0) return;
-  currentLbTab = state.leaderboardMode;
-  openModal('lbModal');
-
-  const { data } = await sb
-    .from('fw_profiles')
-    .select('id, username, xp, current_city, city_pct, current_district, district_pct, visited_cities')
-    .gt('leaderboard_mode', 0)
-    .limit(100);
-
-  cachedLbProfiles = data || [];
-  await switchLbTab(currentLbTab);
-}
-
-// Собираем динамический список городов, где побывал хотя бы 1 публичный игрок
-function populateLeaderboardCities() {
-  const citiesSet = new Set();
-  cachedLbProfiles.forEach(u => {
-    if (u.current_city) citiesSet.add(u.current_city);
-    if (u.visited_cities) Object.keys(u.visited_cities).forEach(c => citiesSet.add(c));
-  });
-  if (state.currentCity) citiesSet.add(state.currentCity);
-
-  const sel = document.getElementById('lbCitySelect');
-  const prevVal = sel.value || state.currentCity;
-  sel.innerHTML = Array.from(citiesSet).map(c => `<option value="${c}">${c}</option>`).join('');
-  if (citiesSet.has(prevVal)) sel.value = prevVal;
-}
-
-function renderCityLeaderboard(selectedCity) {
-  const list = document.getElementById('lbList');
-  const rows = cachedLbProfiles.map(u => {
-    const cityInfo = u.visited_cities?.[selectedCity];
-    let pct = 0;
-    if (cityInfo) {
-      const area = cityInfo.areaKm2 || CITY_AREAS_KM2[selectedCity] || 850;
-      pct = Math.min(100, ((cityInfo.cells || 0) * CELL_AREA_KM2 / area) * 100);
-    } else if (u.current_city === selectedCity) {
-      pct = Number(u.city_pct || 0);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) {
+    map.invalidateSize();
+    if (pendingBgPoints.length > 0) {
+      const pts = [...pendingBgPoints];
+      pendingBgPoints = [];
+      pts.forEach(([la, ln], i) => {
+        const prev = i === 0 ? currentPos : pts[i - 1];
+        revealPathSegment(prev[0], prev[1], la, ln, true, i < pts.length - 1);
+        trailPoints.push([la, ln]);
+      });
+      currentPos = pts[pts.length - 1];
+      playerMarker.setLatLng(currentPos);
+      routeLine.setLatLngs(trailPoints);
+      rebuildTerritoryFrontier();
+      saveLocalState();
+      updateStatsUI();
+      showToast(`🔋 Отрисовано ${pts.length} точек из фонового пути`);
     }
-    return { id: u.id, username: u.username, pct };
-  }).sort((a, b) => b.pct - a.pct);
+    scheduleFogRender();
+  }
+});
 
-  list.innerHTML = rows.map((u, idx) => {
-    const isMe = userProfile && u.id === userProfile.id;
+// ==========================================
+// 4. ДРУЗЬЯ С ДВУМЯ УРОВНЯМИ ДОВЕРИЯ (SNAP MAP)
+// ==========================================
+function openFriendsModal() {
+  if (!userProfile) { showToast('Войди в аккаунт для друзей'); return openModal('authModal'); }
+  loadFriendsData();
+  openModal('friendsModal');
+}
+
+async function sendFriendRequest(e) {
+  e.preventDefault();
+  const nick = document.getElementById('friendSearchInp').value.trim();
+  const { data: target } = await sb.from('fw_profiles').select('id, username').ilike('username', nick).maybeSingle();
+  if (!target) return showToast('Игрок не найден');
+  if (target.id === userProfile.id) return showToast('Нельзя добавить себя');
+
+  const { error } = await sb.from('fw_friends').insert({ user_id: userProfile.id, friend_id: target.id, status: 'pending' });
+  if (error) return showToast('Заявка уже отправлена или вы уже друзья');
+  document.getElementById('friendSearchInp').value = '';
+  showToast(`Заявка отправлена игроку ${target.username}`);
+}
+
+async function loadFriendsData() {
+  if (!userProfile) return;
+  const { data: rows } = await sb.from('fw_friends').select('*').or(`user_id.eq.${userProfile.id},friend_id.eq.${userProfile.id}`);
+  const incoming = (rows || []).filter(r => r.friend_id === userProfile.id && r.status === 'pending');
+  document.getElementById('friendReqDot').style.display = incoming.length ? 'block' : 'none';
+
+  const ids = new Set();
+  (rows || []).forEach(r => { ids.add(r.user_id); ids.add(r.friend_id); });
+  ids.delete(userProfile.id);
+
+  let profilesMap = {};
+  if (ids.size > 0) {
+    const { data: profs } = await sb.from('fw_profiles').select('id, username, xp, last_lat, last_lng, revealed_cells').in('id', Array.from(ids));
+    (profs || []).forEach(p => { profilesMap[p.id] = p; });
+  }
+
+  const reqBox = document.getElementById('friendRequestsBox');
+  reqBox.innerHTML = incoming.map(r => `
+    <div class="visited-row" style="border:1px solid var(--accent);margin-bottom:6px;">
+      <span>Заявка от <b>${profilesMap[r.user_id]?.username || 'Игрок'}</b></span>
+      <button class="btn-main" style="padding:5px 10px;" onclick="acceptFriend('${r.id}')">Принять</button>
+    </div>
+  `).join('');
+
+  const accepted = (rows || []).filter(r => r.status === 'accepted');
+  const list = document.getElementById('friendsList');
+  if (!accepted.length) { list.innerHTML = '<div class="dim-txt">Пока нет друзей. Добавь по нику выше.</div>'; return; }
+
+  list.innerHTML = accepted.map(r => {
+    const isSender = r.user_id === userProfile.id;
+    const otherId = isSender ? r.friend_id : r.user_id;
+    const other = profilesMap[otherId] || { username: 'Друг', xp: 0 };
+    const myTrust = isSender ? r.trust_user_to_friend : r.trust_friend_to_user;
+    const hisTrust = isSender ? r.trust_friend_to_user : r.trust_user_to_friend;
+
     return `
-      <div class="lb-row ${isMe ? 'me' : ''}">
-        <div><b>#${idx + 1}</b> ${u.username}</div>
-        <div class="mono" style="color:var(--accent);font-weight:700;">${selectedCity}: ${u.pct.toFixed(3)}%</div>
+      <div class="visited-row">
+        <div>
+          <b>${other.username}</b> <span class="dim-txt">${Math.floor((other.xp || 0)/500)+1} LVL</span>
+          <div class="dim-txt">${hisTrust ? '🟢 Открыл тебе карту' : '🔒 Обычный доступ'}</div>
+        </div>
+        <div class="inline-row">
+          <button class="btn-sec" style="padding:5px 8px;font-size:10px;${myTrust ? 'border-color:var(--accent);color:var(--accent);' : ''}"
+            onclick="toggleFriendTrust('${r.id}', ${isSender}, ${!myTrust})">
+            ${myTrust ? '👁️ Доверяю' : '🙈 Скрыт'}
+          </button>
+          ${hisTrust && other.last_lat ? `<button class="btn-sec" style="padding:5px 8px;font-size:10px;" onclick="focusTrustedFriend(${other.last_lat}, ${other.last_lng}, '${other.username}')">📍</button>` : ''}
+        </div>
       </div>
     `;
   }).join('');
+
+  renderTrustedFriendsMap(accepted, profilesMap);
 }
 
-async function switchLbTab(tab) {
-  currentLbTab = tab;
-  [1, 2, 3].forEach(i => document.getElementById(`lbTab${i}`).classList.toggle('active', i === tab));
-  const cityWrap = document.getElementById('lbCityFilterWrap');
-  const list = document.getElementById('lbList');
-
-  if (!cachedLbProfiles.length) {
-    cityWrap.style.display = 'none';
-    list.innerHTML = '<div class="dim-txt">Пока нет участников с открытым профилем.</div>';
-    return;
-  }
-
-  if (tab === 2) {
-    cityWrap.style.display = 'block';
-    populateLeaderboardCities();
-    renderCityLeaderboard(document.getElementById('lbCitySelect').value);
-    return;
-  }
-
-  cityWrap.style.display = 'none';
-  const sorted = [...cachedLbProfiles].sort((a, b) => tab === 1 ? (b.xp - a.xp) : (b.district_pct - a.district_pct));
-
-  list.innerHTML = sorted.map((u, idx) => {
-    const isMe = userProfile && u.id === userProfile.id;
-    const rightVal = tab === 1
-      ? `${Math.max(1, Math.floor((u.xp || 0) / 500) + 1)} LVL • ${u.xp || 0} XP`
-      : `${u.current_district || 'Район'}: ${Number(u.district_pct || 0).toFixed(2)}%`;
-
-    return `
-      <div class="lb-row ${isMe ? 'me' : ''}">
-        <div><b>#${idx + 1}</b> ${u.username}</div>
-        <div class="mono" style="color:var(--accent);font-weight:700;">${rightVal}</div>
-      </div>
-    `;
-  }).join('');
+async function acceptFriend(relId) {
+  await sb.from('fw_friends').update({ status: 'accepted' }).eq('id', relId);
+  showToast('Друг добавлен!');
+  loadFriendsData();
 }
 
-// Заметки
-function openNoteModal() {
-  if (!userProfile) {
-    showToast('Войди в профиль, чтобы ставить заметки');
-    return openModal('authModal');
-  }
-  openModal('noteModal');
+async function toggleFriendTrust(relId, isSender, newVal) {
+  const field = isSender ? 'trust_user_to_friend' : 'trust_friend_to_user';
+  await sb.from('fw_friends').update({ [field]: newVal }).eq('id', relId);
+  showToast(newVal ? 'Друг теперь видит твою геопозицию и карту' : 'Доступ к карте закрыт');
+  loadFriendsData();
 }
 
+function focusTrustedFriend(lat, lng, name) {
+  closeModal('friendsModal');
+  map.setView([lat, lng], 16);
+  compassTarget = { lat, lng, label: name };
+  updateCompassUI();
+}
+
+function renderTrustedFriendsMap(accepted, profilesMap) {
+  friendMarkers.forEach(m => map.removeLayer(m));
+  friendMarkers = [];
+  if (friendFrontierLayer) { map.removeLayer(friendFrontierLayer); friendFrontierLayer = null; }
+  if (!state.layers.friends || !userProfile) return;
+
+  const friendSegments = [];
+  accepted.forEach(r => {
+    const isSender = r.user_id === userProfile.id;
+    const hisTrust = isSender ? r.trust_friend_to_user : r.trust_user_to_friend;
+    if (!hisTrust) return;
+    const other = profilesMap[isSender ? r.friend_id : r.user_id];
+    if (!other) return;
+
+    if (other.last_lat && other.last_lng) {
+      const m = L.marker([other.last_lat, other.last_lng], {
+        icon: L.divIcon({ className: '', html: `<div class="friend-pin">👤 ${other.username}</div>` })
+      }).addTo(map);
+      friendMarkers.push(m);
+    }
+
+    if (Array.isArray(other.revealed_cells)) {
+      const fSet = new Set(other.revealed_cells);
+      fSet.forEach(key => {
+        const [la, ln] = key.split('_').map(Number);
+        const lat0 = la * CELL_LAT, lat1 = (la + 1) * CELL_LAT, lng0 = ln * CELL_LNG, lng1 = (ln + 1) * CELL_LNG;
+        if (!fSet.has(`${la + 1}_${ln}`)) friendSegments.push([[lat1, lng0], [lat1, lng1]]);
+        if (!fSet.has(`${la}_${ln + 1}`)) friendSegments.push([[lat0, lng1], [lat1, lng1]]);
+      });
+    }
+  });
+
+  if (friendSegments.length > 0) {
+    friendFrontierLayer = L.polyline(friendSegments, { color: '#3b82f6', weight: 1.5, opacity: 0.55 }).addTo(map);
+  }
+}
+
+async function loadTrustedFriendsOverlay() { if (userProfile) await loadFriendsData(); }
+
+// ==========================================
+// 5. ЗАМЕТКИ (ПУБЛИЧНЫЕ / ПРИВАТНЫЕ / ОФЛАЙН)
+// ==========================================
+function openNoteModal() { openModal('noteModal'); }
+function setNotePrivacy(priv) {
+  noteIsPrivate = priv;
+  document.getElementById('notePubBtn').classList.toggle('active', !priv);
+  document.getElementById('notePrivBtn').classList.toggle('active', priv);
+}
 function pickNoteIcon(btn) {
   document.querySelectorAll('.n-icon-btn').forEach(b => b.classList.remove('active'));
-  btn.classList.add('active');
-  selectedNoteIcon = btn.dataset.icon;
+  btn.classList.add('active'); selectedNoteIcon = btn.dataset.icon;
 }
 
 async function submitMapNote(e) {
   e.preventDefault();
-  if (!userProfile) return;
   const text = document.getElementById('noteTextInp').value.trim();
   if (!text) return;
 
-  const { error } = await sb.from('fw_notes').insert({
-    user_id: userProfile.id,
-    author_name: userProfile.username,
+  const noteObj = {
+    id: 'n_' + Date.now(),
+    user_id: userProfile?.id || null,
+    author_name: userProfile?.username || 'Я',
     icon: selectedNoteIcon,
     text,
     lat: currentPos[0],
-    lng: currentPos[1]
-  });
+    lng: currentPos[1],
+    is_private: noteIsPrivate
+  };
 
-  if (error) return showToast('Ошибка заметки: ' + error.message);
-  document.getElementById('noteTextInp').value = '';
+  if (noteIsPrivate) {
+    state.privateNotes.push(noteObj);
+    saveLocalState();
+    renderAllNotes();
+    closeModal('noteModal');
+    document.getElementById('noteTextInp').value = '';
+    return showToast('🔒 Приватная заметка сохранена');
+  }
+
+  if (!userProfile) return showToast('Войди в профиль для публичных заметок');
+  state.cachedNotes.unshift(noteObj);
+  saveLocalState();
+  renderAllNotes();
   closeModal('noteModal');
-  showToast('Заметка добавлена на карту!');
-  loadMapNotes();
+  document.getElementById('noteTextInp').value = '';
+
+  const { error } = await sb.from('fw_notes').insert({
+    user_id: userProfile.id, author_name: userProfile.username, icon: noteObj.icon, text, lat: noteObj.lat, lng: noteObj.lng, is_private: false
+  });
+  if (error) {
+    state.pendingNotes.push(noteObj);
+    saveLocalState();
+    showToast('Нет сети — заметка в офлайн-очереди');
+  } else {
+    showToast('🌐 Публичная заметка добавлена');
+  }
 }
 
-async function loadMapNotes() {
-  const { data } = await sb.from('fw_notes').select('*').order('created_at', { ascending: false }).limit(100);
-  if (!data || !map) return;
+async function syncNotesWithCloud() {
+  try {
+    if (state.pendingNotes.length > 0 && userProfile) {
+      for (const n of state.pendingNotes) {
+        await sb.from('fw_notes').insert({ user_id: userProfile.id, author_name: userProfile.username, icon: n.icon, text: n.text, lat: n.lat, lng: n.lng, is_private: false });
+      }
+      state.pendingNotes = [];
+    }
+    const { data } = await sb.from('fw_notes').select('*').eq('is_private', false).order('created_at', { ascending: false }).limit(120);
+    if (data) {
+      state.cachedNotes = data;
+      saveLocalState();
+    }
+  } catch (_) {}
+  renderAllNotes();
+}
 
+function renderAllNotes() {
   noteMarkers.forEach(m => map.removeLayer(m));
   noteMarkers = [];
+  if (!state.layers.notes || !map) return;
 
-  data.forEach(n => {
-    const icon = L.divIcon({
-      className: '',
-      html: `<div class="note-pin">${n.icon || '📍'}</div>`,
-      iconSize: [26, 26],
-      iconAnchor: [13, 13]
-    });
-    const m = L.marker([n.lat, n.lng], { icon })
-      .bindPopup(`<b>${n.icon} ${n.author_name}</b><br>${n.text}`)
-      .addTo(map);
+  const all = [...state.cachedNotes, ...state.privateNotes];
+  all.forEach(n => {
+    const icon = L.divIcon({ className: '', html: `<div class="note-pin ${n.is_private ? 'priv' : ''}">${n.icon || '📍'}</div>`, iconSize: [26, 26], iconAnchor: [13, 13] });
+    const delBtn = (userProfile && (userProfile.role === 'admin' || n.user_id === userProfile.id || n.is_private))
+      ? `<br><button onclick="deleteNote('${n.id}', ${!!n.is_private})" style="margin-top:4px;color:#ef4444;background:none;border:none;font-weight:700;">Удалить</button>` : '';
+    const m = L.marker([n.lat, n.lng], { icon }).bindPopup(`<b>${n.icon} ${n.author_name}</b> ${n.is_private ? '🔒' : ''}<br>${n.text}${delBtn}`).addTo(map);
     noteMarkers.push(m);
   });
 }
 
-// ==========================================
-// 5. ИНВЕНТАРЬ И СТИЛИ
-// ==========================================
-function openInventory() {
-  document.getElementById('invFreezes').textContent = state.streakFreezes;
-
-  if (state.mythicRadarShards > 0) {
-    document.getElementById('invMythicIcon').textContent = '💎';
-    document.getElementById('invMythicTitle').textContent = 'Осколки Мифик-Радара';
-    document.getElementById('invMythicVal').textContent = `${state.mythicRadarShards} / 3`;
-    document.getElementById('invRadarBonus').textContent = state.mythicRadarShards >= 3
-      ? 'АКТИВЕН: радиус ×1.5 навсегда!'
-      : 'Собери 3 шт. для постоянного усиления радара';
-  } else {
-    document.getElementById('invMythicIcon').textContent = '❓';
-    document.getElementById('invMythicTitle').textContent = 'Секретный слот';
-    document.getElementById('invMythicVal').textContent = '???';
-    document.getElementById('invRadarBonus').textContent = 'Скрыто, пока не найдёшь сам';
+async function deleteNote(id, isPriv) {
+  if (isPriv) state.privateNotes = state.privateNotes.filter(n => n.id !== id);
+  else {
+    state.cachedNotes = state.cachedNotes.filter(n => n.id !== id);
+    await sb.from('fw_notes').delete().eq('id', id);
   }
-
-  document.getElementById('shardsRow').innerHTML = ['common', 'rare', 'epic'].map(t => `
-    <div class="shard-pill">
-      <div style="color:${STYLE_CONFIG[t].color};font-weight:800;">${STYLE_CONFIG[t].rarity}</div>
-      <div class="mono">${state.styleShards[t] || 0} / 3</div>
-    </div>
-  `).join('');
-
-  document.getElementById('stylesList').innerHTML = Object.entries(STYLE_CONFIG).map(([key, cfg]) => {
-    const unlocked = state.unlockedStyles.includes(key);
-    const isActive = state.activeStyle === key;
-    return `
-      <div class="style-item ${isActive ? 'active' : ''}">
-        <div><span class="style-dot" style="background:${cfg.color}"></span><b>${cfg.name}</b></div>
-        ${unlocked
-          ? `<button class="btn-sec" style="padding:5px 10px;font-size:11px;" onclick="selectStyle('${key}')">${isActive ? 'Выбран' : 'Надеть'}</button>`
-          : `<span style="font-size:11px;color:var(--dim);">🔒 В сундуках</span>`
-        }
-      </div>
-    `;
-  }).join('');
-
-  openModal('invModal');
-}
-
-function selectStyle(key) {
-  applyThemeStyle(key);
-  openInventory();
-  syncCloudProfileOnly(false);
-  showToast(`Стиль «${STYLE_CONFIG[key].name}» применён`);
+  saveLocalState();
+  renderAllNotes();
 }
 
 // ==========================================
-// 6. СИНХРОНИЗАЦИЯ С SUPABASE
+// 6. ПОЛИТИКА, БАН, УДАЛЕНИЕ АККАУНТА, БЭКАП И АВТО-СИНК РАЗ В 1 ЧАС
 // ==========================================
-function throttledCloudSync() {
+function openPolicyModal(mandatory = false) {
+  document.getElementById('policyVerLabel').textContent = CURRENT_POLICY_VERSION;
+  document.getElementById('policyCloseBtn').style.display = mandatory ? 'none' : 'inline-block';
+  openModal('policyModal');
+}
+
+async function acceptCurrentPolicy() {
+  state.policyAccepted = CURRENT_POLICY_VERSION;
+  localStorage.setItem('sm_policy_ver', CURRENT_POLICY_VERSION);
+  closeModal('policyModal');
+  if (userProfile) await sb.from('fw_profiles').update({ policy_version: CURRENT_POLICY_VERSION }).eq('id', userProfile.id);
+}
+
+function isNicknameAllowed(nick) {
+  const low = nick.toLowerCase();
+  if (!/^[a-zA-Zа-яА-ЯёЁ0-9_@.-]{3,20}$/.test(nick)) return false;
+  if (low === 'debokiy' || low === '@debokiy') return true;
+  return !PROFANITY_LIST.some(bad => low.includes(bad));
+}
+
+async function adminBanUser() {
+  const nick = document.getElementById('adminTargetUser').value.trim();
+  if (!nick) return;
+  const { data } = await sb.from('fw_profiles').select('id, is_banned').ilike('username', nick).maybeSingle();
+  if (!data) return showToast('Пользователь не найден');
+  const nextBan = !data.is_banned;
+  await sb.from('fw_profiles').update({ is_banned: nextBan, ban_reason: nextBan ? 'Нарушение правил ScoutMap' : '' }).eq('id', data.id);
+  showToast(nextBan ? `Пользователь ${nick} забанен` : `Пользователь ${nick} разбанен`);
+}
+
+async function deleteAccountForever() {
   if (!userProfile) return;
-  if (Date.now() - lastCloudSyncAt < 30000) return;
-  syncCloudProfileOnly(false);
+  const pass = prompt('Введи пароль для ПОЛНОГО удаления аккаунта и всех данных:');
+  if (!pass) return;
+  const secHash = await hashPasswordSecure(pass);
+  const legHash = btoa(unescape(encodeURIComponent(pass)));
+  if (userProfile.password_hash !== secHash && userProfile.password_hash !== legHash) {
+    return showToast('Неверный пароль');
+  }
+  await sb.from('fw_notes').delete().eq('user_id', userProfile.id);
+  await sb.from('fw_friends').delete().or(`user_id.eq.${userProfile.id},friend_id.eq.${userProfile.id}`);
+  await sb.from('fw_profiles').delete().eq('id', userProfile.id);
+  localStorage.clear();
+  location.reload();
 }
+
+function exportBackupJson() {
+  const blob = new Blob([JSON.stringify({
+    version: '5.0', date: new Date().toISOString(),
+    cells: Array.from(state.revealedCells), buildings: state.capturedBuildings,
+    visitedDistricts: state.visitedDistricts, visitedCities: state.visitedCities,
+    privateNotes: state.privateNotes, xp: state.xp, totalDist: state.totalDist
+  })], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = `scoutmap_backup_${todayStr()}.json`;
+  a.click();
+  showToast('Резервная копия скачана');
+}
+
+// Авто-синк строго раз в 1 час
+setInterval(() => {
+  if (userProfile && !tripBuffer.suspicious) syncCloudProfileOnly(false);
+  syncNotesWithCloud();
+}, SYNC_INTERVAL_MS);
 
 async function syncCloudProfileOnly(manual = false) {
-  if (!userProfile) {
-    if (manual) showToast('Войди в профиль для облака');
+  if (!userProfile) { if (manual) showToast('Войди в профиль для облака'); return; }
+  lastCloudSyncAt = Date.now();
+  const { data: fresh } = await sb.from('fw_profiles').select('is_banned, ban_reason').eq('id', userProfile.id).maybeSingle();
+  if (fresh?.is_banned) {
+    alert(`Аккаунт заблокирован: ${fresh.ban_reason || 'Нарушение правил'}`);
+    logoutProfile();
     return;
   }
-  lastCloudSyncAt = Date.now();
+
   await sb.from('fw_profiles').update({
     total_distance_m: Math.round(state.totalDist),
-    total_steps: Math.round(state.totalDist / 0.75),
     xp: state.xp,
     streak_days: state.streakDays,
     streak_freezes: state.streakFreezes,
@@ -1504,115 +1185,280 @@ async function syncCloudProfileOnly(manual = false) {
     current_district: state.currentDistrict,
     district_pct: Number(getDistrictCompletionPct().toFixed(3)),
     visited_districts: state.visitedDistricts,
-    visited_cities: state.visitedCities
+    visited_cities: state.visitedCities,
+    last_lat: currentPos[0],
+    last_lng: currentPos[1],
+    last_seen_at: new Date().toISOString()
   }).eq('id', userProfile.id);
 
-  if (manual) showToast('Все данные сохранены в облако!');
+  if (manual) showToast('☁️ Данные сохранены в облако');
 }
 
 // ==========================================
-// 7. АДМИН-СИМУЛЯТОР @DEBOKIY
+// 7. СУНДУКИ, ИНВЕНТАРЬ, ЛИДЕРБОРД И UI
 // ==========================================
-function toggleAdminPanel() { document.getElementById('adminDrawer').classList.toggle('open'); }
+function rollChestRarity() {
+  const r = Math.random() * 100;
+  if (r < 75) return 'common'; if (r < 90) return 'rare'; if (r < 99) return 'epic'; if (r < 99.9) return 'legendary'; return 'mythic';
+}
+function getSectorKey(lat, lng) { return `${Math.floor(lat / 0.009)}_${Math.floor(lng / 0.0155)}`; }
 
-function toggleSimMode(enabled) {
-  simMode = enabled;
-  if (enabled) {
-    hasInitialGpsFix = true;
-    document.getElementById('gpsStatus').textContent = 'SIMULATION';
-    showToast('Симулятор GPS включён');
-  } else {
-    clearInterval(autoWalkInterval);
-    autoWalkInterval = null;
-    startGpsWatcher();
+async function syncServerChestsWithin3Km(lat, lng) {
+  await sb.from('fw_chests').delete().lt('expires_at', new Date().toISOString());
+  const bLa = Math.floor(lat / 0.009), bLn = Math.floor(lng / 0.0155), keys = [];
+  for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) {
+    if (haversineMeters(lat, lng, (bLa + i + 0.5) * 0.009, (bLn + j + 0.5) * 0.0155) <= 3400) keys.push(`${bLa + i}_${bLn + j}`);
+  }
+  const { data: existing } = await sb.from('fw_chests').select('*').in('sector_key', keys);
+  const srv = (existing || []).map(c => ({ id: c.id, sectorKey: c.sector_key, rarity: c.rarity, lat: c.lat, lng: c.lng, expiresAt: new Date(c.expires_at).getTime() }));
+  const ins = [];
+  keys.forEach(sKey => {
+    const inS = srv.filter(c => c.sectorKey === sKey && c.expiresAt > Date.now());
+    const [sLat, sLng] = sKey.split('_').map(Number);
+    while (inS.length < 2) {
+      const rarity = rollChestRarity(), exp = Date.now() + CHEST_TYPES[rarity].ttl;
+      const row = { id: `srv_${sKey}_${Date.now()}_${Math.random().toString(36).slice(2,6)}`, sector_key: sKey, rarity, lat: (sLat + Math.random()) * 0.009, lng: (sLng + Math.random()) * 0.0155, expires_at: new Date(exp).toISOString() };
+      ins.push(row); inS.push(row); srv.push({ ...row, sectorKey: sKey, expiresAt: exp });
+    }
+  });
+  if (ins.length) await sb.from('fw_chests').insert(ins);
+  state.chests = srv.filter(c => c.expiresAt > Date.now());
+  renderChestsOnMap();
+}
+
+function checkRareChestProximityAlert(lat, lng) {
+  state.chests.forEach(c => {
+    if ((c.rarity === 'legendary' || c.rarity === 'mythic') && !state.alertedChests.has(c.id)) {
+      const dist = haversineMeters(lat, lng, c.lat, c.lng);
+      if (dist <= 1000) {
+        state.alertedChests.add(c.id); saveLocalState();
+        compassTarget = { lat: c.lat, lng: c.lng, label: CHEST_TYPES[c.rarity].name };
+        updateCompassUI();
+        showToast(`${CHEST_TYPES[c.rarity].icon} Рядом в ${Math.round(dist)} м!`);
+      }
+    }
+  });
+}
+
+async function adminSpawnChestNear() {
+  const rarity = document.getElementById('adminChestRarity').value;
+  const exp = Date.now() + CHEST_TYPES[rarity].ttl;
+  const row = { id: `adm_${Date.now()}`, sector_key: getSectorKey(currentPos[0], currentPos[1]), rarity, lat: currentPos[0] + 0.00015, lng: currentPos[1] + 0.0002, expires_at: new Date(exp).toISOString() };
+  await sb.from('fw_chests').insert(row);
+  state.chests.push({ ...row, sectorKey: row.sector_key, expiresAt: exp });
+  renderChestsOnMap(); showToast('Сундук заспавнен');
+}
+
+function renderChestsOnMap() {
+  if (!map) return;
+  const now = Date.now();
+  state.chests = state.chests.filter(c => c.expiresAt > now);
+  if (map.getZoom() < 13) { Object.values(chestMarkers).forEach(m => map.removeLayer(m)); chestMarkers = {}; return; }
+  const vis = state.chests.filter(c => haversineMeters(currentPos[0], currentPos[1], c.lat, c.lng) <= 3000);
+  const ids = new Set(vis.map(c => c.id));
+  Object.keys(chestMarkers).forEach(id => { if (!ids.has(id)) { map.removeLayer(chestMarkers[id]); delete chestMarkers[id]; } });
+  vis.forEach(c => {
+    if (chestMarkers[c.id]) return;
+    const cfg = CHEST_TYPES[c.rarity];
+    chestMarkers[c.id] = L.marker([c.lat, c.lng], {
+      icon: L.divIcon({ className: '', html: `<div class="chest-pin ${cfg.css}">${cfg.icon}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] })
+    }).bindPopup(`<b>${cfg.name}</b><br>Подойди на 28 м`).addTo(map);
+  });
+}
+
+async function checkChestPickup(lat, lng) {
+  let opened = null;
+  state.chests = state.chests.filter(c => { if (!opened && haversineMeters(lat, lng, c.lat, c.lng) <= 28) { opened = c; return false; } return true; });
+  if (opened) {
+    await sb.from('fw_chests').delete().eq('id', opened.id);
+    openChestReward(opened);
+    syncServerChestsWithin3Km(lat, lng);
   }
 }
 
-function moveSimulated(dLatDir, dLngDir) {
-  if (!simMode) {
-    document.getElementById('simModeCheck').checked = true;
-    toggleSimMode(true);
-  }
-  const stepDeg = simStepMeters * 0.000009;
-  updatePosition(currentPos[0] + dLatDir * stepDeg, currentPos[1] + dLngDir * (stepDeg * 1.7), false);
-  map.panTo(currentPos);
+function openChestReward(chest) {
+  const rewards = [];
+  if (chest.rarity === 'mythic') { state.mythicRadarShards += 1; rewards.push(`💎 Мифик-осколок (${state.mythicRadarShards}/3)`); }
+  if (!state.unlockedStyles.includes(chest.rarity)) { state.unlockedStyles.push(chest.rarity); rewards.push(`🎨 Стиль «${STYLE_CONFIG[chest.rarity].name}»`); }
+  state.streakFreezes += 1; rewards.push('🧊 Заморозка стрика +1');
+  state.buffs.xpMult = 2; state.buffs.xpUntil = Date.now() + 15 * 60000; rewards.push('⚡ x2 XP на 15 мин');
+  saveLocalState(); updateStatsUI(); updateBuffsUI();
+  document.getElementById('lootRarityBadge').textContent = CHEST_TYPES[chest.rarity].name.toUpperCase();
+  document.getElementById('lootTitle').textContent = `${CHEST_TYPES[chest.rarity].icon} Награда получена!`;
+  document.getElementById('lootItemsList').innerHTML = rewards.map(r => `<div class="loot-row">${r}</div>`).join('');
+  document.getElementById('lootItemsList').style.display = 'flex';
+  document.getElementById('lootClaimBtn').style.display = 'block';
+  openModal('lootModal');
 }
 
+function checkDailyGoalCompletion() {
+  if (!state.daily.completed && (state.daily.distM >= 3000 || state.daily.districtPctGain >= 0.5 || state.daily.buildings >= 1)) {
+    state.daily.completed = true; state.streakDays += 1; state.xp += 250;
+    showToast(`🔥 День засчитан! Серия: ${state.streakDays} дн.`);
+  }
+}
+function getActiveXpMultiplier() { return Date.now() < state.buffs.xpUntil ? state.buffs.xpMult : 1; }
+function updateBuffsUI() {
+  const chips = [];
+  if (state.currentDistrict) chips.push(`<div class="buff-chip">📍 ${state.currentDistrict}: ${getDistrictCompletionPct().toFixed(2)}%</div>`);
+  if (state.mythicRadarShards >= 3) chips.push(`<div class="buff-chip">💎 Радар ×1.5</div>`);
+  document.getElementById('buffsBar').innerHTML = chips.join('');
+}
+function haversineMeters(la1, lo1, la2, lo2) {
+  const R = 6371000, dLa = (la2 - la1) * Math.PI / 180, dLo = (lo2 - lo1) * Math.PI / 180;
+  const a = Math.sin(dLa/2)**2 + Math.cos(la1*Math.PI/180)*Math.cos(la2*Math.PI/180)*Math.sin(dLo/2)**2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+function centerOnPlayer() { map.setView(currentPos, 17, { animate: true }); }
+
+function updateStatsUI() {
+  document.getElementById('statDist').textContent = `${(state.totalDist / 1000).toFixed(2)} км`;
+  document.getElementById('statObjects').textContent = `${state.capturedBuildings.length} / ${getDistrictCompletionPct().toFixed(1)}%`;
+  document.getElementById('statLevel').textContent = `${Math.max(1, Math.floor(state.xp / 500) + 1)} LVL`;
+  document.getElementById('streakCount').textContent = state.streakDays;
+  document.getElementById('freezeCount').textContent = state.streakFreezes;
+  const bestPct = state.daily.completed ? 100 : Math.max(Math.min(100, (state.daily.distM / 3000) * 100), Math.min(100, (state.daily.districtPctGain / 0.5) * 100));
+  document.getElementById('dailyGoalLabel').textContent = `Сегодня: ${(state.daily.distM/1000).toFixed(2)} / 3.00 км или +${state.daily.districtPctGain.toFixed(2)}% / 0.50%`;
+  document.getElementById('dailyBarFill').style.width = `${bestPct}%`;
+  const badge = document.getElementById('dailyGoalStatus');
+  badge.textContent = state.daily.completed ? 'День засчитан ✓' : `${Math.round(bestPct)}%`;
+  badge.classList.toggle('done', state.daily.completed);
+}
+
+function changeBatteryMode(m) { state.batteryMode = m; saveLocalState(); applyBatteryModeUI(); }
+function applyBatteryModeUI() {
+  document.getElementById('ultraWalkBar').style.display = state.batteryMode === 'ultra' ? 'block' : 'none';
+  document.getElementById('gpsDot').classList.toggle('paused', state.batteryMode === 'ultra' && !ultraWalkingActive);
+}
+function toggleUltraWalk() {
+  ultraWalkingActive = !ultraWalkingActive;
+  const btn = document.getElementById('ultraWalkBtn');
+  btn.classList.toggle('recording', ultraWalkingActive);
+  btn.textContent = ultraWalkingActive ? '■ Завершить прогулку' : '▶ Начать прогулку (Ультра-режим)';
+  applyBatteryModeUI();
+  if (ultraWalkingActive) startGpsWatcher(); else if (gpsWatchId) navigator.geolocation.clearWatch(gpsWatchId);
+}
+
+function handleHeaderUserClick() { userProfile ? openProfileModal() : openModal('authModal'); }
+function openProfileModal() {
+  document.getElementById('profName').textContent = userProfile ? userProfile.username : 'Гость';
+  document.getElementById('profCityBadge').textContent = state.currentCity ? `${state.currentCity} • ${state.currentDistrict}` : 'Локация не определена';
+  document.getElementById('profCityPct').textContent = `${getCityCompletionPct().toFixed(3)}%`;
+  document.getElementById('profDistPct').textContent = `${getDistrictCompletionPct().toFixed(2)}%`;
+  document.getElementById('lbModeSelect').value = String(state.leaderboardMode);
+  document.getElementById('batteryModeSelect').value = state.batteryMode;
+  document.getElementById('accountSecurityBox').style.display = userProfile ? 'block' : 'none';
+  document.getElementById('accountDangerBox').style.display = userProfile ? 'flex' : 'none';
+
+  const entries = Object.entries(state.visitedDistricts);
+  document.getElementById('visitedCount').textContent = entries.length;
+  document.getElementById('visitedDistrictsList').innerHTML = entries.length
+    ? entries.map(([name, info]) => `<div class="visited-row"><div><b>${name}</b> <span class="dim-txt">(${info.city || ''})</span></div><span class="mono" style="color:var(--accent);">${Math.min(100, ((info.cells||0)*CELL_AREA_KM2/(info.areaKm2||6.6))*100).toFixed(2)}%</span></div>`).join('')
+    : '<div class="dim-txt">Пройдись по улице, чтобы открыть первый район.</div>';
+  openModal('profileModal');
+}
+
+async function handleChangePassword(e) {
+  e.preventDefault();
+  if (!userProfile) return;
+  const oldH = await hashPasswordSecure(document.getElementById('oldPassInp').value.trim());
+  if (userProfile.password_hash !== oldH) return showToast('Неверный старый пароль');
+  const newH = await hashPasswordSecure(document.getElementById('newPassInp').value.trim());
+  await sb.from('fw_profiles').update({ password_hash: newH }).eq('id', userProfile.id);
+  userProfile.password_hash = newH;
+  showToast('Пароль обновлён');
+}
+
+function updateLeaderboardVisibility() {}
+function changeLeaderboardMode(m) { state.leaderboardMode = m; saveLocalState(); syncCloudProfileOnly(false); }
+
+async function openLeaderboard() {
+  openModal('lbModal');
+  const { data } = await sb.from('fw_profiles').select('id, username, xp, current_city, city_pct, current_district, district_pct, visited_cities').gt('leaderboard_mode', 0).eq('is_banned', false).limit(100);
+  cachedLbProfiles = data || [];
+  switchLbTab(state.leaderboardMode > 0 ? state.leaderboardMode : 1);
+}
+
+function renderCityLeaderboard(city) {
+  const rows = cachedLbProfiles.map(u => {
+    const c = u.visited_cities?.[city];
+    const pct = c ? Math.min(100, ((c.cells||0)*CELL_AREA_KM2/(c.areaKm2||CITY_AREAS_KM2[city]||850))*100) : (u.current_city === city ? Number(u.city_pct||0) : 0);
+    return { username: u.username, pct };
+  }).sort((a, b) => b.pct - a.pct);
+  document.getElementById('lbList').innerHTML = rows.map((u, i) => `<div class="lb-row"><div><b>#${i+1}</b> ${u.username}</div><div class="mono" style="color:var(--accent);">${city}: ${u.pct.toFixed(3)}%</div></div>`).join('');
+}
+
+async function switchLbTab(tab) {
+  currentLbTab = tab;
+  [1, 2, 3, 4].forEach(i => document.getElementById(`lbTab${i}`).classList.toggle('active', i === tab));
+  const cityWrap = document.getElementById('lbCityFilterWrap');
+  const list = document.getElementById('lbList');
+  if (tab === 2) {
+    cityWrap.style.display = 'block';
+    const cities = new Set();
+    cachedLbProfiles.forEach(u => { if (u.current_city) cities.add(u.current_city); if (u.visited_cities) Object.keys(u.visited_cities).forEach(c => cities.add(c)); });
+    const sel = document.getElementById('lbCitySelect');
+    sel.innerHTML = Array.from(cities).map(c => `<option value="${c}">${c}</option>`).join('');
+    if (sel.value) renderCityLeaderboard(sel.value);
+    return;
+  }
+  cityWrap.style.display = 'none';
+  let pool = [...cachedLbProfiles];
+  if (tab === 4 && userProfile) {
+    const { data: fr } = await sb.from('fw_friends').select('*').eq('status', 'accepted').or(`user_id.eq.${userProfile.id},friend_id.eq.${userProfile.id}`);
+    const fIds = new Set([userProfile.id]);
+    (fr || []).forEach(r => { fIds.add(r.user_id); fIds.add(r.friend_id); });
+    pool = pool.filter(u => fIds.has(u.id));
+  }
+  pool.sort((a, b) => tab === 3 ? (b.district_pct - a.district_pct) : (b.xp - a.xp));
+  list.innerHTML = pool.map((u, i) => `<div class="lb-row"><div><b>#${i+1}</b> ${u.username}</div><div class="mono" style="color:var(--accent);">${tab === 3 ? `${u.current_district || ''}: ${Number(u.district_pct||0).toFixed(2)}%` : `${u.xp||0} XP`}</div></div>`).join('');
+}
+
+function openInventory() {
+  document.getElementById('invFreezes').textContent = state.streakFreezes;
+  document.getElementById('invMythicIcon').textContent = state.mythicRadarShards > 0 ? '💎' : '❓';
+  document.getElementById('invMythicTitle').textContent = state.mythicRadarShards > 0 ? 'Мифик-Радар' : 'Секретный слот';
+  document.getElementById('invMythicVal').textContent = state.mythicRadarShards > 0 ? `${state.mythicRadarShards}/3` : '???';
+  document.getElementById('shardsRow').innerHTML = ['common', 'rare', 'epic'].map(t => `<div class="shard-pill"><b>${STYLE_CONFIG[t].rarity}</b><div class="mono">${state.styleShards[t]||0}/3</div></div>`).join('');
+  document.getElementById('stylesList').innerHTML = Object.entries(STYLE_CONFIG).map(([k, cfg]) => {
+    const unl = state.unlockedStyles.includes(k);
+    return `<div class="style-item ${state.activeStyle===k?'active':''}"><div><span class="style-dot" style="background:${cfg.color}"></span><b>${cfg.name}</b></div>${unl ? `<button class="btn-sec" style="padding:4px 9px;" onclick="applyThemeStyle('${k}');openInventory()">Надеть</button>` : '<span class="dim-txt">🔒</span>'}</div>`;
+  }).join('');
+  openModal('invModal');
+}
+
+function toggleSimMode(en) { simMode = en; hasInitialGpsFix = true; if (!en) { clearInterval(autoWalkInterval); startGpsWatcher(); } }
+function moveSimulated(dLa, dLn) { if (!simMode) toggleSimMode(true); updatePosition(currentPos[0] + dLa * 0.00022, currentPos[1] + dLn * 0.00038, false); map.panTo(currentPos); }
 function autoWalkStep() {
-  if (autoWalkInterval) {
-    clearInterval(autoWalkInterval);
-    autoWalkInterval = null;
-    return showToast('Авто-ходьба остановлена');
-  }
-  showToast('Авто-ходьба запущена');
-  autoWalkInterval = setInterval(() => {
-    const dirs = [[1,0],[0,1],[1,1],[-1,1],[0,-1]];
-    const [a, b] = dirs[Math.floor(Math.random() * dirs.length)];
-    moveSimulated(a, b);
-  }, 900);
+  if (autoWalkInterval) { clearInterval(autoWalkInterval); autoWalkInterval = null; return; }
+  autoWalkInterval = setInterval(() => moveSimulated(1, 0), 900);
 }
 
-// ==========================================
-// 8. АВТОРИЗАЦИЯ
-// ==========================================
 async function initAuth() {
   const savedId = localStorage.getItem('sm_uid');
   if (savedId) {
     const { data } = await sb.from('fw_profiles').select('*').eq('id', savedId).maybeSingle();
-    if (data) applyProfile(data);
+    if (data && !data.is_banned) applyProfile(data);
   }
 }
-
-function logoutProfile() {
-  localStorage.removeItem('sm_uid');
-  userProfile = null;
-  document.getElementById('authBtn').textContent = 'Войти';
-  document.getElementById('adminBadge').style.display = 'none';
-  document.getElementById('adminToggleBtn').style.display = 'none';
-  closeModal('profileModal');
-  showToast('Вышел из профиля');
-}
+function logoutProfile() { localStorage.removeItem('sm_uid'); userProfile = null; document.getElementById('authBtn').textContent = 'Войти'; closeModal('profileModal'); }
 
 function applyProfile(p) {
   userProfile = p;
   localStorage.setItem('sm_uid', p.id);
   document.getElementById('authBtn').textContent = p.username;
-
-  if (Array.isArray(p.revealed_cells)) {
-    p.revealed_cells.forEach(c => {
-      // Переносим только клетки нового микро-формата или конвертируем аккуратно
-      state.revealedCells.add(c);
-    });
-  }
-  if (Array.isArray(p.captured_buildings) && p.captured_buildings.length > state.capturedBuildings.length) {
-    state.capturedBuildings = p.captured_buildings;
-    state.capturedBuildings.forEach(b => drawCapturedBuilding(b.coords));
-  }
-  if (Array.isArray(p.captured_loops) && p.captured_loops.length > state.capturedLoops.length) {
-    state.capturedLoops = p.captured_loops;
-    state.capturedLoops.forEach(c => drawCapturedLoop(c));
-  }
-
+  if (Array.isArray(p.revealed_cells)) p.revealed_cells.forEach(c => state.revealedCells.add(c));
   state.totalDist = Math.max(state.totalDist, Number(p.total_distance_m || 0));
   state.xp = Math.max(state.xp, Number(p.xp || 0));
-  state.streakDays = Math.max(state.streakDays, Number(p.streak_days || 1));
-  state.streakFreezes = Math.max(state.streakFreezes, Number(p.streak_freezes || 0));
-  state.mythicRadarShards = Math.max(state.mythicRadarShards, Number(p.mythic_radar_shards || 0));
-  if (p.style_shards) state.styleShards = p.style_shards;
-  if (Array.isArray(p.unlocked_styles)) state.unlockedStyles = Array.from(new Set([...state.unlockedStyles, ...p.unlocked_styles]));
-  if (typeof p.leaderboard_mode === 'number') state.leaderboardMode = p.leaderboard_mode;
-  if (p.battery_mode) state.batteryMode = p.battery_mode;
-  if (p.visited_districts) state.visitedDistricts = { ...p.visited_districts, ...state.visitedDistricts };
+  if (p.visited_districts) {
+    Object.entries(p.visited_districts).forEach(([k, v]) => {
+      const clean = normalizeDistrictName(k) || k;
+      state.visitedDistricts[clean] = v;
+    });
+  }
   if (p.visited_cities) state.visitedCities = { ...p.visited_cities, ...state.visitedCities };
   if (p.active_style) applyThemeStyle(p.active_style);
-
-  applyBatteryModeUI();
-  rebuildTerritoryFrontier();
-  updateLeaderboardVisibility();
-  saveLocalState();
-  drawFogOfWar();
-  updateStatsUI();
-  updateBuffsUI();
+  rebuildTerritoryFrontier(); scheduleFogRender(); updateStatsUI(); loadFriendsData();
 
   if (p.role === 'admin' || p.username.toLowerCase().includes('debokiy')) {
     document.getElementById('adminBadge').style.display = 'inline-block';
@@ -1624,43 +1470,29 @@ async function handleAuth(e) {
   e.preventDefault();
   const username = document.getElementById('inpUser').value.trim();
   const password = document.getElementById('inpPass').value.trim();
+  if (!isNicknameAllowed(username)) return showToast('Ник нарушает правила (запрещены оскорбления и спецсимволы)');
+
   const secureHash = await hashPasswordSecure(password);
   const legacyHash = btoa(unescape(encodeURIComponent(password)));
-
   const { data: existing } = await sb.from('fw_profiles').select('*').ilike('username', username).maybeSingle();
+
   if (existing) {
-    if (existing.password_hash !== secureHash && existing.password_hash !== legacyHash) {
-      return showToast('Неверный пароль');
-    }
-    if (existing.password_hash === legacyHash) {
-      await sb.from('fw_profiles').update({ password_hash: secureHash }).eq('id', existing.id);
-    }
-    applyProfile(existing);
-    closeModal('authModal');
+    if (existing.is_banned) return showToast(`Аккаунт заблокирован: ${existing.ban_reason || 'Нарушение правил'}`);
+    if (existing.password_hash !== secureHash && existing.password_hash !== legacyHash) return showToast('Неверный пароль');
+    if (existing.password_hash === legacyHash) await sb.from('fw_profiles').update({ password_hash: secureHash }).eq('id', existing.id);
+    applyProfile(existing); closeModal('authModal');
     return showToast(`С возвращением, ${existing.username}!`);
   }
 
   const isAdmin = username.toLowerCase().replace('@', '') === 'debokiy';
   const { data: created, error } = await sb.from('fw_profiles').insert({
-    username,
-    password_hash: secureHash,
-    role: isAdmin ? 'admin' : 'user',
-    total_distance_m: Math.round(state.totalDist),
-    xp: state.xp,
-    revealed_cells: Array.from(state.revealedCells),
-    captured_buildings: state.capturedBuildings,
-    visited_districts: state.visitedDistricts,
-    visited_cities: state.visitedCities
+    username, password_hash: secureHash, role: isAdmin ? 'admin' : 'user', policy_version: CURRENT_POLICY_VERSION,
+    total_distance_m: Math.round(state.totalDist), xp: state.xp, revealed_cells: Array.from(state.revealedCells)
   }).select().single();
 
   if (error) return showToast('Ошибка: ' + error.message);
-  applyProfile(created);
-  closeModal('authModal');
-  showToast(isAdmin ? 'Админ-профиль @debokiy активирован!' : 'Профиль создан!');
+  applyProfile(created); closeModal('authModal');
+  showToast('Профиль создан!');
 }
 
-window.addEventListener('DOMContentLoaded', () => {
-  initMap();
-  startGpsWatcher();
-  initAuth();
-});
+window.addEventListener('DOMContentLoaded', () => { initMap(); startGpsWatcher(); initAuth(); });
