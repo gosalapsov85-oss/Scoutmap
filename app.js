@@ -2,10 +2,11 @@ const SUPABASE_URL = 'https://ykkupfmvyvpofjlfbayq.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_72Kf3Dmwt_3Ccjb0JK2UBg_GvgzRUSZ';
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
+const APP_VERSION = '1.0';
 const CURRENT_POLICY_VERSION = 'v1.0';
-const SYNC_INTERVAL_MS = 3600 * 1000; // Авто-синк ровно раз в 1 час
+const SYNC_INTERVAL_MS = 3600 * 1000;
 
-// 128 микро-ячеек в круге (~6.2 м x 6 м) + сплошная интерполяция по всему пути
+// 128 микро-ячеек в круге (~6.2 м x 6 м)
 const CELL_LAT = 0.000056;
 const CELL_LNG = 0.000096;
 const CELL_AREA_KM2 = 0.000038;
@@ -37,7 +38,7 @@ let currentPos = [55.7558, 37.6173];
 let hasInitialGpsFix = false;
 let gpsWatchId = null;
 let map, playerMarker, routeLine;
-let trailPoints = [];
+let trailPoints = JSON.parse(localStorage.getItem('sm_trail_v1') || '[]');
 let pendingBgPoints = [];
 let ultraWalkingActive = false;
 let selectedNoteIcon = '📍';
@@ -46,15 +47,13 @@ let currentLbTab = 1;
 let cachedLbProfiles = [];
 let fogRafScheduled = false;
 
-// Навигатор и Автокомпас
 let navPriority = 'explore'; // explore | fast
 let navRouteLine = null;
 let navDest = null;
 let waitingTapDest = false;
-let compassTarget = null; // { lat, lng, label }
+let compassTarget = null;
 let deviceHeading = 0;
 
-// Буферный античит от транспорта (> 22 км/ч)
 let tripBuffer = {
   suspicious: false,
   cells: [],
@@ -106,7 +105,6 @@ let state = {
   policyAccepted: localStorage.getItem('sm_policy_ver') || ''
 };
 
-// Склейка старых дублей районов (например "район Лианозово" + "Лианозово")
 (function deduplicateDistricts() {
   const merged = {};
   Object.entries(state.visitedDistricts).forEach(([k, v]) => {
@@ -128,6 +126,7 @@ let simMode = false, simStepMeters = 25, autoWalkInterval = null;
 
 function saveLocalState() {
   localStorage.setItem('sm_cells_v5', JSON.stringify(Array.from(state.revealedCells)));
+  localStorage.setItem('sm_trail_v1', JSON.stringify(trailPoints.slice(-500)));
   localStorage.setItem('sm_buildings', JSON.stringify(state.capturedBuildings));
   localStorage.setItem('sm_loops', JSON.stringify(state.capturedLoops));
   localStorage.setItem('sm_dist', state.totalDist);
@@ -157,7 +156,7 @@ function saveLocalState() {
 function showToast(msg) {
   const t = document.getElementById('toast');
   t.textContent = msg; t.style.display = 'block';
-  clearTimeout(t._timer); t._timer = setTimeout(() => { t.style.display = 'none'; }, 3000);
+  clearTimeout(t._timer); t._timer = setTimeout(() => { t.style.display = 'none'; }, 3200);
 }
 function openModal(id) { document.getElementById(id).classList.add('open'); }
 function closeModal(id) { document.getElementById(id).classList.remove('open'); if (map) setTimeout(() => map.invalidateSize(), 60); }
@@ -189,12 +188,13 @@ async function hashPasswordSecure(password) {
 // 1. КАРТА, ОПТИМИЗАЦИИ (CULLING + LOD) И СЛОИ
 // ==========================================
 function initMap() {
+  if (trailPoints.length > 0) currentPos = trailPoints[trailPoints.length - 1];
   map = L.map('map', { zoomControl: false, attributionControl: false, preferCanvas: true }).setView(currentPos, 16);
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, keepBuffer: 4 }).addTo(map);
 
   const icon = L.divIcon({ className: 'player-beacon', iconSize: [18, 18], iconAnchor: [9, 9] });
   playerMarker = L.marker(currentPos, { icon }).addTo(map);
-  trailPoints = [currentPos];
+  if (trailPoints.length === 0) trailPoints = [currentPos];
   routeLine = L.polyline(trailPoints, { color: getActiveColor(), weight: 4, opacity: 0.95 }).addTo(map);
 
   state.capturedLoops.forEach(coords => drawCapturedLoop(coords));
@@ -308,7 +308,6 @@ function getCityCompletionPct(cityName = state.currentCity) {
   return Math.min(100, (cityObj.cells * CELL_AREA_KM2 / area) * 100);
 }
 
-// Сплошная интерполяция пути: если линия прошла через точки — гарантированно открываем 128 микро-ячеек вдоль всего пути!
 function revealPathSegment(lat1, lng1, lat2, lng2, countDaily = true, deferRender = false) {
   const dist = haversineMeters(lat1, lng1, lat2, lng2);
   const steps = Math.max(1, Math.ceil(dist / 8));
@@ -322,7 +321,6 @@ function revealPathSegment(lat1, lng1, lat2, lng2, countDaily = true, deferRende
   }
 }
 
-// Базовый радиус = 6.35 микро-клетки (~128 клеток в круге!)
 function revealPointCircle(lat, lng, countTowardsDaily = true, deferRender = false) {
   const baseLat = Math.floor(lat / CELL_LAT);
   const baseLng = Math.floor(lng / CELL_LNG);
@@ -380,7 +378,6 @@ function creditCellsToLocation(cellCount, prevDistrictPct, countTowardsDaily) {
   }
 }
 
-// Viewport Culling для периметра территории
 function rebuildTerritoryFrontier() {
   if (!map) return;
   if (frontierLayer) { map.removeLayer(frontierLayer); frontierLayer = null; }
@@ -401,7 +398,6 @@ function rebuildTerritoryFrontier() {
   frontierLayer = L.polyline(segments, { color: getActiveColor(), weight: 2.2, opacity: 0.85, smoothFactor: 1.8 }).addTo(map);
 }
 
-// Оптимизированный туман с Viewport Culling и LOD при отдалении
 function drawFogOfWar() {
   if (!map || document.hidden) return;
   const canvas = document.getElementById('fogCanvas');
@@ -422,7 +418,7 @@ function drawFogOfWar() {
 
   const metersPerPx = 156543.03392 * Math.cos(currentPos[0] * Math.PI / 180) / Math.pow(2, zoom);
   const radiusPx = Math.max(6, (40 * getRadarMultiplier()) / metersPerPx);
-  const stepSkip = zoom < 14 ? 3 : 1; // LOD при сильном отдалении
+  const stepSkip = zoom < 14 ? 3 : 1;
 
   ctx.fillStyle = 'rgba(0,0,0,1)';
   state.revealedCells.forEach(key => {
@@ -437,7 +433,6 @@ function drawFogOfWar() {
   });
 }
 
-// Геокодер без зашитого дефолтного "Лианозово"
 async function detectLocationAndDistricts(manual = false) {
   if (lastGeoLookupPos && !manual) {
     if (haversineMeters(lastGeoLookupPos[0], lastGeoLookupPos[1], currentPos[0], currentPos[1]) < 450) return;
@@ -533,7 +528,13 @@ function refreshMapData(manual = true) {
   detectLocationAndDistricts(manual);
 }
 
-function clearCurrentTrail() { trailPoints = [currentPos]; routeLine.setLatLngs(trailPoints); showToast('След очищен'); }
+function clearCurrentTrail() {
+  trailPoints = [currentPos];
+  routeLine.setLatLngs(trailPoints);
+  saveLocalState();
+  showToast('След очищен');
+}
+
 function drawCapturedLoop(coords) {
   const col = getActiveColor();
   loopLayers.push(L.polygon(coords, { color: col, weight: 1, opacity: 0.3, dashArray: '4, 6', fillColor: col, fillOpacity: 0.08 }).addTo(map));
@@ -596,13 +597,14 @@ function checkLoopCapture() {
       }
       trailPoints = [last]; routeLine.setLatLngs(trailPoints);
       rebuildTerritoryFrontier(); checkDailyGoalCompletion(); saveLocalState(); scheduleFogRender(); updateStatsUI();
+      syncCloudProfileOnly(false);
       break;
     }
   }
 }
 
 // ==========================================
-// 2. ПЕШИЙ НАВИГАТОР OSM (БЫСТРЫЙ / РАЗВЕДКА) И АВТОКОМПАС
+// 2. ПЕШИЙ НАВИГАТОР ЧЕРЕЗ РАЙОНЫ И ДВОРЫ (БЕЗ ШОССЕ)
 // ==========================================
 function openNavModal() {
   document.getElementById('clearNavBtn').style.display = navDest ? 'block' : 'none';
@@ -622,7 +624,6 @@ function enableTapDestination() {
   showToast('Нажми в любую точку на карте для маршрута');
 }
 
-// Поиск ближайшего неразведанного пятна для круговой прогулки
 async function buildExploreLoopAround() {
   closeModal('navModal');
   let bestLat = currentPos[0] + 0.0028, bestLng = currentPos[1] + 0.0042, minKnown = 999;
@@ -638,35 +639,91 @@ async function buildExploreLoopAround() {
   await buildPedestrianRoute(bestLat, bestLng, 'Разведка района');
 }
 
+// Оценка маршрута: штрафуем крупные шоссе (МКАД, проспекты, магистрали) и поощряем дворы, парки и туман
+function scoreNeighborhoodRoute(route, mode) {
+  let score = -route.distance * 0.15;
+  const legs = route.legs || [];
+  let unrevealedHits = 0;
+
+  legs.forEach(leg => {
+    (leg.steps || []).forEach(step => {
+      const name = (step.name || '').toLowerCase();
+      const ref = (step.ref || '').toLowerCase();
+      // Штраф за крупные шоссе и магистрали
+      if (/(шоссе|мкад|хорда|проспект|магистраль|эстакада|развязка|м-1|м-2|м-4|м-9|м-11)/i.test(name) || ref) {
+        score -= step.distance * 1.8;
+      }
+      // Бонус за внутрирайонные улицы, аллеи, бульвары, парки и дворовые проезды
+      if (/(улица|переулок|проезд|бульвар|аллея|парк|сквер|тропа|набережная)/i.test(name) || !name) {
+        score += step.distance * 0.45;
+      }
+    });
+  });
+
+  // Считаем, сколько неразведанных клеток открывает этот маршрут
+  const coords = route.geometry?.coordinates || [];
+  for (let i = 0; i < coords.length; i += 2) {
+    const [ln, la] = coords[i];
+    const key = `${Math.floor(la / CELL_LAT)}_${Math.floor(ln / CELL_LNG)}`;
+    if (!state.revealedCells.has(key)) unrevealedHits++;
+  }
+
+  if (mode === 'explore') {
+    score += unrevealedHits * 35;
+  } else {
+    score += unrevealedHits * 6;
+  }
+  return { score, unrevealedHits };
+}
+
+async function fetchOsrmCandidate(waypointsStr) {
+  const url = `https://router.project-osrm.org/route/v1/foot/${waypointsStr}?overview=full&geometries=geojson&alternatives=true&steps=true`;
+  const res = await fetch(url);
+  if (!res.ok) return [];
+  const data = await res.json();
+  return data.routes || [];
+}
+
 async function buildPedestrianRoute(destLat, destLng, label = 'Цель') {
   navDest = { lat: destLat, lng: destLng, label };
   compassTarget = { lat: destLat, lng: destLng, label };
   updateCompassUI();
 
   try {
-    // В режиме разведки подбираем промежуточную точку через самую закрытую туманом зону по пути
-    let waypoints = `${currentPos[1]},${currentPos[0]};${destLng},${destLat}`;
-    if (navPriority === 'explore') {
-      const midLat = (currentPos[0] + destLat) / 2;
-      const midLng = (currentPos[1] + destLng) / 2;
-      const dLat = (destLng - currentPos[1]) * 0.22;
-      const dLng = -(destLat - currentPos[0]) * 0.22;
-      const c1 = [midLat + dLat, midLng + dLng];
-      const c2 = [midLat - dLat, midLng - dLng];
-      const score = ([la, ln]) => state.revealedCells.has(`${Math.floor(la / CELL_LAT)}_${Math.floor(ln / CELL_LNG)}`) ? 1 : 0;
-      const via = score(c1) <= score(c2) ? c1 : c2;
-      waypoints = `${currentPos[1]},${currentPos[0]};${via[1]},${via[0]};${destLng},${destLat}`;
-    }
+    const midLat = (currentPos[0] + destLat) / 2;
+    const midLng = (currentPos[1] + destLng) / 2;
+    const dLat = (destLng - currentPos[1]) * 0.24;
+    const dLng = -(destLat - currentPos[0]) * 0.24;
 
-    const res = await fetch(`https://router.project-osrm.org/route/v1/foot/${waypoints}?overview=full&geometries=geojson`);
-    const data = await res.json();
-    if (data.routes?.[0]) {
-      const r = data.routes[0];
-      const coords = r.geometry.coordinates.map(([ln, la]) => [la, ln]);
+    // Запрашиваем прямой путь (с альтернативами) + 2 внутрирайонных обхода через соседние кварталы
+    const [directRoutes, leftRoutes, rightRoutes] = await Promise.all([
+      fetchOsrmCandidate(`${currentPos[1]},${currentPos[0]};${destLng},${destLat}`),
+      fetchOsrmCandidate(`${currentPos[1]},${currentPos[0]};${midLng + dLng},${midLat + dLat};${destLng},${destLat}`),
+      fetchOsrmCandidate(`${currentPos[1]},${currentPos[0]};${midLng - dLng},${midLat - dLat};${destLng},${destLat}`)
+    ]);
+
+    const allCandidates = [...directRoutes, ...leftRoutes, ...rightRoutes];
+    if (allCandidates.length > 0) {
+      let best = allCandidates[0];
+      let bestMeta = scoreNeighborhoodRoute(best, navPriority);
+
+      allCandidates.slice(1).forEach(cand => {
+        // Не уводим дальше чем на +35% от самого короткого пути
+        if (cand.distance > directRoutes[0]?.distance * 1.35) return;
+        const meta = scoreNeighborhoodRoute(cand, navPriority);
+        if (meta.score > bestMeta.score) {
+          best = cand;
+          bestMeta = meta;
+        }
+      });
+
+      const coords = best.geometry.coordinates.map(([ln, la]) => [la, ln]);
       if (navRouteLine) map.removeLayer(navRouteLine);
-      navRouteLine = L.polyline(coords, { color: '#38bdf8', weight: 5, opacity: 0.85, dashArray: '8, 8' });
+      navRouteLine = L.polyline(coords, { color: '#38bdf8', weight: 5, opacity: 0.88, dashArray: '8, 8' });
       if (state.layers.nav) navRouteLine.addTo(map);
-      showToast(`🧭 Маршрут (${navPriority === 'explore' ? 'Разведка' : 'Быстрый'}): ${Math.round(r.distance)} м`);
+
+      const modeLabel = navPriority === 'explore' ? 'Дворы и туман' : 'По району';
+      showToast(`🧭 ${modeLabel}: ${Math.round(best.distance)} м (+${bestMeta.unrevealedHits} нов. зон)`);
     }
   } catch (_) {
     showToast('Компас наведён напрямую на цель');
@@ -701,7 +758,7 @@ function updateCompassUI() {
 }
 
 // ==========================================
-// 3. GPS, БУФЕРНЫЙ АНТИЧИТ ОТ ТРАНСПОРТА И ЭНЕРГОСБЕРЕЖЕНИЕ
+// 3. GPS, БУФЕРНЫЙ АНТИЧИТ И ЭНЕРГОСБЕРЕЖЕНИЕ
 // ==========================================
 let lastGpsTimestamp = Date.now();
 
@@ -718,7 +775,8 @@ function startGpsWatcher() {
         hasInitialGpsFix = true;
         currentPos = [pos.coords.latitude, pos.coords.longitude];
         playerMarker.setLatLng(currentPos);
-        trailPoints = [currentPos]; routeLine.setLatLngs(trailPoints);
+        if (trailPoints.length <= 1) trailPoints = [currentPos];
+        routeLine.setLatLngs(trailPoints);
         map.setView(currentPos, 16);
         revealPointCircle(currentPos[0], currentPos[1], false, false);
         syncServerChestsWithin3Km(currentPos[0], currentPos[1]);
@@ -750,7 +808,6 @@ function updatePosition(lat, lng, isTeleport = false) {
   if (!isTeleport && dist < 4) return;
   const speedKmh = (dist / dtSec) * 3.6;
 
-  // Буферная проверка на транспорт (> 22 км/ч): путь рисуется, но ждёт подтверждения долгой ходьбы после выхода
   if (!isTeleport && !simMode) {
     if (speedKmh > 22) {
       if (!tripBuffer.suspicious) {
@@ -759,7 +816,6 @@ function updatePosition(lat, lng, isTeleport = false) {
         tripBuffer.walkedAfterStart = 0;
         showToast('🚌 Похоже на транспорт — ждём пешую прогулку для подтверждения');
       } else {
-        // Снова поехал после остановки — сбрасываем счётчик пешего выхода!
         tripBuffer.walkedAfterMeters = 0;
         tripBuffer.walkedAfterStart = 0;
       }
@@ -767,7 +823,6 @@ function updatePosition(lat, lng, isTeleport = false) {
       if (speedKmh <= 12) {
         if (!tripBuffer.walkedAfterStart) tripBuffer.walkedAfterStart = now;
         tripBuffer.walkedAfterMeters += dist;
-        // Подтверждение: прошёл пешком минимум 250 м и дольше 3 минут в новом месте
         if (tripBuffer.walkedAfterMeters >= 250 && (now - tripBuffer.walkedAfterStart) >= 180000) {
           const prevPct = getDistrictCompletionPct();
           creditCellsToLocation(tripBuffer.cells.length, prevPct, true);
@@ -778,7 +833,6 @@ function updatePosition(lat, lng, isTeleport = false) {
           showToast('✅ Пешая прогулка подтверждена, отрезок засчитан!');
         }
       }
-      // Если стоял на остановке > 10 мин без прогулки — аннулируем поездку
       if (tripBuffer.walkedAfterStart && (now - tripBuffer.walkedAfterStart) > 600000 && tripBuffer.walkedAfterMeters < 250) {
         tripBuffer.cells.forEach(k => state.revealedCells.delete(k));
         tripBuffer = { suspicious: false, cells: [], distM: 0, xp: 0, walkedAfterMeters: 0, walkedAfterStart: 0 };
@@ -820,7 +874,6 @@ function updatePosition(lat, lng, isTeleport = false) {
   saveLocalState();
   updateStatsUI();
 
-  // Автоперестроение навигатора при отклонении > 45 м
   if (navDest && navRouteLine) {
     const pts = navRouteLine.getLatLngs();
     const minD = pts.reduce((m, p) => Math.min(m, haversineMeters(lat, lng, p.lat, p.lng)), 9999);
@@ -829,26 +882,29 @@ function updatePosition(lat, lng, isTeleport = false) {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) {
-    map.invalidateSize();
-    if (pendingBgPoints.length > 0) {
-      const pts = [...pendingBgPoints];
-      pendingBgPoints = [];
-      pts.forEach(([la, ln], i) => {
-        const prev = i === 0 ? currentPos : pts[i - 1];
-        revealPathSegment(prev[0], prev[1], la, ln, true, i < pts.length - 1);
-        trailPoints.push([la, ln]);
-      });
-      currentPos = pts[pts.length - 1];
-      playerMarker.setLatLng(currentPos);
-      routeLine.setLatLngs(trailPoints);
-      rebuildTerritoryFrontier();
-      saveLocalState();
-      updateStatsUI();
-      showToast(`🔋 Отрисовано ${pts.length} точек из фонового пути`);
-    }
-    scheduleFogRender();
+  if (document.hidden) {
+    saveLocalState();
+    if (userProfile && !tripBuffer.suspicious) syncCloudProfileOnly(false);
+    return;
   }
+  map.invalidateSize();
+  if (pendingBgPoints.length > 0) {
+    const pts = [...pendingBgPoints];
+    pendingBgPoints = [];
+    pts.forEach(([la, ln], i) => {
+      const prev = i === 0 ? currentPos : pts[i - 1];
+      revealPathSegment(prev[0], prev[1], la, ln, true, i < pts.length - 1);
+      trailPoints.push([la, ln]);
+    });
+    currentPos = pts[pts.length - 1];
+    playerMarker.setLatLng(currentPos);
+    routeLine.setLatLngs(trailPoints);
+    rebuildTerritoryFrontier();
+    saveLocalState();
+    updateStatsUI();
+    showToast(`🔋 Отрисовано ${pts.length} точек из фонового пути`);
+  }
+  scheduleFogRender();
 });
 
 // ==========================================
@@ -1088,7 +1144,7 @@ async function deleteNote(id, isPriv) {
 }
 
 // ==========================================
-// 6. ПОЛИТИКА, БАН, УДАЛЕНИЕ АККАУНТА, БЭКАП И АВТО-СИНК РАЗ В 1 ЧАС
+// 6. ПОЛИТИКА, БАН, УДАЛЕНИЕ АККАУНТА, БЭКАП И ОБЛАКО
 // ==========================================
 function openPolicyModal(mandatory = false) {
   document.getElementById('policyVerLabel').textContent = CURRENT_POLICY_VERSION;
@@ -1138,19 +1194,18 @@ async function deleteAccountForever() {
 
 function exportBackupJson() {
   const blob = new Blob([JSON.stringify({
-    version: '5.0', date: new Date().toISOString(),
-    cells: Array.from(state.revealedCells), buildings: state.capturedBuildings,
+    version: APP_VERSION, date: new Date().toISOString(),
+    cells: Array.from(state.revealedCells), trail: trailPoints, buildings: state.capturedBuildings,
     visitedDistricts: state.visitedDistricts, visitedCities: state.visitedCities,
     privateNotes: state.privateNotes, xp: state.xp, totalDist: state.totalDist
   })], { type: 'application/json' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
-  a.download = `scoutmap_backup_${todayStr()}.json`;
+  a.download = `scoutmap_v1_backup_${todayStr()}.json`;
   a.click();
   showToast('Резервная копия скачана');
 }
 
-// Авто-синк строго раз в 1 час
 setInterval(() => {
   if (userProfile && !tripBuffer.suspicious) syncCloudProfileOnly(false);
   syncNotesWithCloud();
@@ -1159,14 +1214,23 @@ setInterval(() => {
 async function syncCloudProfileOnly(manual = false) {
   if (!userProfile) { if (manual) showToast('Войди в профиль для облака'); return; }
   lastCloudSyncAt = Date.now();
-  const { data: fresh } = await sb.from('fw_profiles').select('is_banned, ban_reason').eq('id', userProfile.id).maybeSingle();
+  const { data: fresh, error: checkErr } = await sb
+    .from('fw_profiles')
+    .select('is_banned, ban_reason')
+    .eq('id', userProfile.id)
+    .maybeSingle();
+
+  if (checkErr) {
+    if (manual) showToast('Ошибка связи: ' + checkErr.message);
+    return;
+  }
   if (fresh?.is_banned) {
     alert(`Аккаунт заблокирован: ${fresh.ban_reason || 'Нарушение правил'}`);
     logoutProfile();
     return;
   }
 
-  await sb.from('fw_profiles').update({
+  const { error } = await sb.from('fw_profiles').update({
     total_distance_m: Math.round(state.totalDist),
     xp: state.xp,
     streak_days: state.streakDays,
@@ -1176,6 +1240,7 @@ async function syncCloudProfileOnly(manual = false) {
     unlocked_styles: state.unlockedStyles,
     active_style: state.activeStyle,
     revealed_cells: Array.from(state.revealedCells),
+    trail_points: trailPoints.slice(-500),
     captured_buildings: state.capturedBuildings,
     captured_loops: state.capturedLoops,
     leaderboard_mode: state.leaderboardMode,
@@ -1191,7 +1256,13 @@ async function syncCloudProfileOnly(manual = false) {
     last_seen_at: new Date().toISOString()
   }).eq('id', userProfile.id);
 
-  if (manual) showToast('☁️ Данные сохранены в облако');
+  if (error) {
+    showToast('Ошибка облака: ' + error.message);
+    console.error('Supabase sync error:', error);
+    return;
+  }
+
+  if (manual) showToast('☁️ Путь и территория сохранены!');
 }
 
 // ==========================================
@@ -1336,7 +1407,11 @@ function toggleUltraWalk() {
   btn.classList.toggle('recording', ultraWalkingActive);
   btn.textContent = ultraWalkingActive ? '■ Завершить прогулку' : '▶ Начать прогулку (Ультра-режим)';
   applyBatteryModeUI();
-  if (ultraWalkingActive) startGpsWatcher(); else if (gpsWatchId) navigator.geolocation.clearWatch(gpsWatchId);
+  if (ultraWalkingActive) startGpsWatcher();
+  else {
+    if (gpsWatchId) navigator.geolocation.clearWatch(gpsWatchId);
+    syncCloudProfileOnly(true);
+  }
 }
 
 function handleHeaderUserClick() { userProfile ? openProfileModal() : openModal('authModal'); }
@@ -1448,6 +1523,12 @@ function applyProfile(p) {
   localStorage.setItem('sm_uid', p.id);
   document.getElementById('authBtn').textContent = p.username;
   if (Array.isArray(p.revealed_cells)) p.revealed_cells.forEach(c => state.revealedCells.add(c));
+  if (Array.isArray(p.trail_points) && p.trail_points.length > 1) {
+    trailPoints = p.trail_points;
+    currentPos = trailPoints[trailPoints.length - 1];
+    if (routeLine) routeLine.setLatLngs(trailPoints);
+    if (playerMarker) playerMarker.setLatLng(currentPos);
+  }
   state.totalDist = Math.max(state.totalDist, Number(p.total_distance_m || 0));
   state.xp = Math.max(state.xp, Number(p.xp || 0));
   if (p.visited_districts) {
@@ -1487,12 +1568,13 @@ async function handleAuth(e) {
   const isAdmin = username.toLowerCase().replace('@', '') === 'debokiy';
   const { data: created, error } = await sb.from('fw_profiles').insert({
     username, password_hash: secureHash, role: isAdmin ? 'admin' : 'user', policy_version: CURRENT_POLICY_VERSION,
-    total_distance_m: Math.round(state.totalDist), xp: state.xp, revealed_cells: Array.from(state.revealedCells)
+    total_distance_m: Math.round(state.totalDist), xp: state.xp,
+    revealed_cells: Array.from(state.revealedCells), trail_points: trailPoints.slice(-500)
   }).select().single();
 
   if (error) return showToast('Ошибка: ' + error.message);
   applyProfile(created); closeModal('authModal');
-  showToast('Профиль создан!');
+  showToast('ScoutMap 1.0: профиль создан!');
 }
 
 window.addEventListener('DOMContentLoaded', () => { initMap(); startGpsWatcher(); initAuth(); });
