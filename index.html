@@ -42,7 +42,7 @@
     <span id="district-banner-text">Район: 0.00%</span>
   </div>
 
-  <!-- ПАНЕЛЬ НАВИГАЦИИ ПО МАРШРУТУ (АКТИВНА ПРИ ПОСТРОЕНИИ ПУТИ) -->
+  <!-- ПАНЕЛЬ НАВИГАЦИИ ПО МАРШРУТУ -->
   <div class="nav-banner hidden" id="nav-banner">
     <div class="nav-banner-info">
       <div class="nav-turn-title" id="nav-turn-text">Двигайтесь по маршруту</div>
@@ -87,7 +87,7 @@
       <input type="checkbox" id="toggle-fog" checked />
     </label>
     <label class="toggle-row">
-      <span>📦 Сундуки на карте</span>
+      <span class="row-inline"><span class="mini-chest-icon"></span> Сундуки на карте</span>
       <input type="checkbox" id="toggle-chests" checked />
     </label>
     <label class="toggle-row">
@@ -228,7 +228,7 @@
         <h2>SCOUTMAP PRO</h2>
         <p>Максимум возможностей для исследователей города и поддержка разработки</p>
         <div class="server-priority-pill" id="pro-server-status">
-          ⚡ Канал серверов: Обычная очередь
+          ⏳ Канал серверов: Стандартная очередь
         </div>
       </div>
 
@@ -301,6 +301,11 @@
         Оформить «3 месяца — 130 ₽» в Telegram (@debokiyy)
       </a>
 
+      <!-- Условия возврата (неброский мелкий текст) -->
+      <p class="pro-terms-fine">
+        Ручной возврат средств по запросу возможен в течение 7 дней с момента оформления подписки (возвращается 90% стоимости). В случае прекращения работы сервиса возврат составляет 30% от стоимости оплаченного тарифа; для тарифа «Навсегда» возврат 30% при закрытии сервиса возможен только в течение 2 лет с момента покупки.
+      </p>
+
       <!-- ДОСКА ПОЧЁТА (ТОЛЬКО ПОКУПКА НАВСЕГДА) -->
       <div class="honor-board-box">
         <div class="honor-header">
@@ -360,7 +365,7 @@
         <input type="text" id="nav-search-input" placeholder="Например: Парк Лианозово или адрес" />
         <div class="auth-buttons" style="margin-top: 8px;">
           <button class="btn-primary-sm" id="btn-nav-search">Построить маршрут</button>
-          <button class="btn-secondary-sm" id="btn-nav-nearest-chest">📦 К ближайшему сундуку</button>
+          <button class="btn-secondary-sm" id="btn-nav-nearest-chest">🧭 К ближайшему сундуку</button>
         </div>
       </div>
     </div>
