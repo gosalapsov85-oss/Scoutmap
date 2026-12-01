@@ -27,9 +27,9 @@ body, html {
 
 .mono { font-family: 'JetBrains Mono', monospace; }
 
-#map { position: fixed; inset: 0; z-index: 1; background: #0b0e14; }
+#map { position: fixed; inset: 0; z-index: 1; background: #0f131c; }
 #map .leaflet-tile-pane {
-  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(45%);
+  filter: invert(100%) hue-rotate(180deg) brightness(96%) contrast(92%) saturate(55%);
 }
 #fogCanvas { position: fixed; inset: 0; z-index: 2; pointer-events: none; }
 
@@ -85,7 +85,6 @@ body, html {
 }
 
 .app-sub { font-size: 10px; color: var(--dim); }
-
 .hud-actions { display: flex; align-items: center; gap: 6px; }
 
 .streak-pill {
@@ -183,56 +182,94 @@ body, html {
   backdrop-filter: blur(16px);
   border: 1px solid var(--border);
   border-radius: 22px;
-  padding: 14px;
+  padding: 13px;
   z-index: 10;
   box-shadow: 0 12px 32px rgba(0,0,0,0.6);
 }
 
-.stats-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 10px; }
-.stat-box { background: rgba(255,255,255,0.04); border-radius: 12px; padding: 8px 6px; text-align: center; }
+.daily-goal-box {
+  background: rgba(255,255,255,0.04);
+  border-radius: 12px;
+  padding: 8px 10px;
+  margin-bottom: 9px;
+}
+.daily-goal-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  color: var(--dim);
+  margin-bottom: 5px;
+}
+.daily-badge {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: rgba(255,255,255,0.08);
+  color: var(--text);
+}
+.daily-badge.done {
+  background: var(--accent);
+  color: #05080f;
+}
+.daily-bar-bg {
+  height: 5px;
+  background: rgba(255,255,255,0.08);
+  border-radius: 99px;
+  overflow: hidden;
+}
+.daily-bar-fill {
+  height: 100%;
+  background: var(--accent);
+  border-radius: 99px;
+  transition: width 0.3s ease;
+}
+
+.stats-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 9px; }
+.stat-box { background: rgba(255,255,255,0.04); border-radius: 12px; padding: 7px 6px; text-align: center; }
 .stat-lbl { display: block; font-size: 9px; font-weight: 700; color: var(--dim); }
 .stat-val { font-size: 14px; font-weight: 800; color: var(--text); }
 
-.controls-row { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; }
+.controls-row-compact { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; }
 .btn-main {
   background: var(--accent);
   color: #05080f;
   border: none;
-  border-radius: 14px;
-  padding: 12px 14px;
+  border-radius: 12px;
+  padding: 10px 14px;
   font-weight: 800;
-  font-size: 13px;
+  font-size: 12px;
   cursor: pointer;
-  box-shadow: 0 4px 18px var(--accent-glow);
+  box-shadow: 0 4px 16px var(--accent-glow);
 }
-.btn-main.recording { background: #ef4444; color: #fff; box-shadow: 0 4px 18px rgba(239, 68, 68, 0.35); }
 .btn-sec {
   background: rgba(255,255,255,0.07);
   border: 1px solid var(--border);
   color: var(--text);
-  border-radius: 14px;
-  padding: 0 13px;
+  border-radius: 12px;
+  padding: 10px 10px;
   font-weight: 700;
-  font-size: 13px;
+  font-size: 12px;
   cursor: pointer;
 }
 
 /* CHEST MARKERS ON MAP */
 .chest-pin {
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  font-size: 15px;
+  font-size: 14px;
   border: 2px solid #fff;
-  box-shadow: 0 0 14px rgba(0,0,0,0.8);
+  box-shadow: 0 0 12px rgba(0,0,0,0.8);
 }
-.chest-common { background: #475569; box-shadow: 0 0 12px #94a3b8; }
-.chest-rare { background: #2563eb; box-shadow: 0 0 14px #3b82f6; }
-.chest-epic { background: #7e22ce; box-shadow: 0 0 16px #a855f7; }
-.chest-legendary { background: #d97706; box-shadow: 0 0 18px #f59e0b; }
-.chest-mythic { background: #e11d48; box-shadow: 0 0 22px #f43f5e; }
+.chest-common { background: #475569; box-shadow: 0 0 10px #94a3b8; }
+.chest-rare { background: #2563eb; box-shadow: 0 0 12px #3b82f6; }
+.chest-epic { background: #7e22ce; box-shadow: 0 0 14px #a855f7; }
+.chest-legendary { background: #d97706; box-shadow: 0 0 16px #f59e0b; }
+.chest-mythic { background: #e11d48; box-shadow: 0 0 20px #f43f5e; }
 
 /* MODALS & INVENTORY */
 .modal-bg {
@@ -287,9 +324,6 @@ body, html {
 .loot-chest-anim { font-size: 44px; margin: 6px 0; }
 .loot-items { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; text-align: left; }
 .loot-row { background: rgba(255,255,255,0.05); padding: 8px 12px; border-radius: 10px; font-size: 12px; font-weight: 700; }
-
-.history-list { display: flex; flex-direction: column; gap: 8px; }
-.hist-item { background: rgba(255,255,255,0.04); padding: 10px 12px; border-radius: 12px; font-size: 12px; display: flex; justify-content: space-between; }
 
 .toast {
   position: fixed; top: 68px; left: 50%; transform: translateX(-50%);
