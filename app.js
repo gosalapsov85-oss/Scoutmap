@@ -1,8 +1,8 @@
 const SUPABASE_URL = 'https://ykkupfmvyvpofjlfbayq.supabase.co';
-const SUPABASE_KEY = 'Sb_publishable_72Kf3Dmwt_3Ccjb0JK2UBg_GvgzRUSZ';
+const SUPABASE_KEY = 'sb_publishable_72Kf3Dmwt_3Ccjb0JK2UBg_GvgzRUSZ';
 const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY);
 
-// Стартовая точка по умолчанию (Лианозово / Москва, если GPS еще не поймал)
+// Стартовая точка по умолчанию (Лианозово / Москва)
 let currentPos = [55.8985, 37.5750];
 let map, playerMarker, routeLine;
 let isWalking = false;
@@ -10,9 +10,10 @@ let walkPoints = [];
 let walkDistance = 0;
 let walkStartTime = 0;
 
-// Множество открытых ячеек тумана войны ("latGrid_lngGrid")
-let revealedCells = new Set(JSON.parse(localStorage.getItem('unfog_cells') || '[]'));
-let totalDistanceAllTime = Number(localStorage.getItem('unfog_dist') || 0);
+// Множество открытых ячеек тумана войны ("latGrid_lngGrid") и закрашенных периметров
+let revealedCells = new Set(JSON.parse(localStorage.getItem('scoutmap_cells') || '[]'));
+let capturedPolygons = JSON.parse(localStorage.getItem('scoutmap_polys') || '[]');
+let totalDistanceAllTime = Number(localStorage.getItem('scoutmap_dist') || 0);
 let userProfile = null;
 
 // Переменные админ-симулятора
@@ -33,19 +34,21 @@ function openModal(id) { document.getElementById(id).classList.add('open'); }
 function closeModal(id) { document.getElementById(id).classList.remove('open'); }
 
 // ==========================================
-// 1. КАРТА И ТУМАН ВОЙНЫ (CANVAS OVERLAY)
+// 1. КАРТА, ТУМАН ВОЙНЫ И ЗАХВАТ ОБХОДОМ
 // ==========================================
 function initMap() {
   map = L.map('map', { zoomControl: false, attributionControl: false }).setView(currentPos, 16);
 
-  // Тёмная стильная подложка CartoDB Dark Matter
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png', {
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
     maxZoom: 19
   }).addTo(map);
 
   const icon = L.divIcon({ className: 'player-beacon', iconSize: [18, 18], iconAnchor: [9, 9] });
   playerMarker = L.marker(currentPos, { icon }).addTo(map);
   routeLine = L.polyline([], { color: '#10b981', weight: 4, opacity: 0.9 }).addTo(map);
+
+  // Восстанавливаем ранее закрашенные здания/контуры
+  capturedPolygons.forEach(coords => renderCapturedPolygon(coords));
 
   // Админ-телепорт по клику на карту
   map.on('click', (e) => {
@@ -62,18 +65,20 @@ function initMap() {
   updateStatsUI();
 }
 
+function renderCapturedPolygon(coords) {
+  L.polygon(coords, {
+    color: '#10b981',
+    weight: 2,
+    fillColor: '#10b981',
+    fillOpacity: 0.28
+  }).addTo(map);
+}
+
 function resizeFogCanvas() {
   const c = document.getElementById('fogCanvas');
   c.width = window.innerWidth;
   c.height = window.innerHeight;
   drawFogOfWar();
-}
-
-// Квантование координат в сетку ~35 метров для облачного хранения тумана
-function cellKey(lat, lng) {
-  const latIdx = Math.floor(lat / 0.00032);
-  const lngIdx = Math.floor(lng / 0.00055);
-  return `${latIdx}_${lngIdx}`;
 }
 
 function cellCenter(key) {
@@ -82,7 +87,6 @@ function cellCenter(key) {
 }
 
 function revealAround(lat, lng) {
-  // Открываем центральную ячейку и соседние вокруг игрока (радиус ~65м)
   const baseLat = Math.floor(lat / 0.00032);
   const baseLng = Math.floor(lng / 0.00055);
   let added = false;
@@ -96,9 +100,74 @@ function revealAround(lat, lng) {
     }
   }
   if (added) {
-    localStorage.setItem('unfog_cells', JSON.stringify(Array.from(revealedCells)));
+    localStorage.setItem('scoutmap_cells', JSON.stringify(Array.from(revealedCells)));
   }
   drawFogOfWar();
+}
+
+// Проверка попадания точки внутрь замкнутого контура (Ray-casting)
+function isPointInPolygon(lat, lng, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const xi = poly[i][0], yi = poly[i][1];
+    const xj = poly[j][0], yj = poly[j][1];
+    const intersect = ((yi > lng) !== (yj > lng)) && (lat < (xj - xi) * (lng - yi) / (yj - yi + 1e-12) + xi);
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+// Если обошёл здание/двор и вернулся к точке старта петли — закрашиваем область внутри
+function checkLoopCapture() {
+  if (walkPoints.length < 6) return;
+  const last = walkPoints[walkPoints.length - 1];
+
+  for (let i = 0; i < walkPoints.length - 5; i++) {
+    const distToLoopStart = haversineMeters(last[0], last[1], walkPoints[i][0], walkPoints[i][1]);
+    if (distToLoopStart <= 25) {
+      const loopCoords = walkPoints.slice(i);
+      // Проверяем, что петля имеет реальную площадь, а не топтание на месте
+      let minLat = 90, maxLat = -90, minLng = 180, maxLng = -180;
+      loopCoords.forEach(([la, ln]) => {
+        if (la < minLat) minLat = la;
+        if (la > maxLat) maxLat = la;
+        if (ln < minLng) minLng = ln;
+        if (ln > maxLng) maxLng = ln;
+      });
+      if ((maxLat - minLat) < 0.00025 && (maxLng - minLng) < 0.0004) return;
+
+      // Открываем все ячейки тумана внутри обойдённого контура
+      const startLatIdx = Math.floor(minLat / 0.00032);
+      const endLatIdx = Math.floor(maxLat / 0.00032);
+      const startLngIdx = Math.floor(minLng / 0.00055);
+      const endLngIdx = Math.floor(maxLng / 0.00055);
+
+      let newlyCleared = 0;
+      for (let laI = startLatIdx; laI <= endLatIdx; laI++) {
+        for (let lnI = startLngIdx; lnI <= endLngIdx; lnI++) {
+          const k = `${laI}_${lnI}`;
+          const [cLat, cLng] = cellCenter(k);
+          if (!revealedCells.has(k) && isPointInPolygon(cLat, cLng, loopCoords)) {
+            revealedCells.add(k);
+            newlyCleared++;
+          }
+        }
+      }
+
+      if (newlyCleared > 0 || loopCoords.length >= 6) {
+        capturedPolygons.push(loopCoords);
+        localStorage.setItem('scoutmap_polys', JSON.stringify(capturedPolygons));
+        localStorage.setItem('scoutmap_cells', JSON.stringify(Array.from(revealedCells)));
+        renderCapturedPolygon(loopCoords);
+        drawFogOfWar();
+        showToast(`Контур захвачен! Закрашено +${newlyCleared} секторов`);
+        // Сбрасываем хвост до текущей точки, чтобы не закрашивать одну петлю дважды
+        walkPoints = [last];
+        routeLine.setLatLngs(walkPoints);
+      }
+      break;
+    }
+  }
 }
 
 function drawFogOfWar() {
@@ -107,10 +176,9 @@ function drawFogOfWar() {
   const ctx = canvas.getContext('2d');
 
   ctx.globalCompositeOperation = 'source-over';
-  ctx.fillStyle = 'rgba(6, 9, 15, 0.84)'; // Плотный ночной туман
+  ctx.fillStyle = 'rgba(6, 9, 15, 0.84)';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Вырезаем открытые области в тумане
   ctx.globalCompositeOperation = 'destination-out';
   const zoom = map.getZoom();
   const radiusPx = Math.max(14, Math.pow(2, zoom - 15) * 44);
@@ -170,10 +238,11 @@ function updatePosition(lat, lng, isTeleport = false) {
     if (!isTeleport && dist > 1 && dist < 500) {
       walkDistance += dist;
       totalDistanceAllTime += dist;
-      localStorage.setItem('unfog_dist', totalDistanceAllTime);
+      localStorage.setItem('scoutmap_dist', totalDistanceAllTime);
     }
     walkPoints.push(currentPos);
     routeLine.setLatLngs(walkPoints);
+    if (!isTeleport) checkLoopCapture();
   }
   updateStatsUI();
 }
@@ -203,7 +272,7 @@ async function toggleWalk() {
     routeLine.setLatLngs(walkPoints);
     btn.classList.add('recording');
     btn.textContent = '■ Завершить и сохранить';
-    showToast('Прогулка началась! Туман рассеивается');
+    showToast('ScoutMap: запись маршрута пошла!');
   } else {
     isWalking = false;
     btn.classList.remove('recording');
@@ -260,7 +329,6 @@ function moveSimulated(dLatDir, dLngDir) {
     document.getElementById('simModeCheck').checked = true;
     toggleSimMode(true);
   }
-  // 1 метр ~ 0.000009 градуса широты
   const stepDeg = simStepMeters * 0.000009;
   const newLat = currentPos[0] + dLatDir * stepDeg;
   const newLng = currentPos[1] + dLngDir * (stepDeg * 1.7);
@@ -286,7 +354,7 @@ function autoWalkStep() {
 // 5. АВТОРИЗАЦИЯ И ОБЛАЧНЫЙ ПРОФИЛЬ
 // ==========================================
 async function initAuth() {
-  const savedId = localStorage.getItem('unfog_uid');
+  const savedId = localStorage.getItem('scoutmap_uid');
   if (savedId) {
     const { data } = await sb.from('fw_profiles').select('*').eq('id', savedId).maybeSingle();
     if (data) applyProfile(data);
@@ -295,19 +363,17 @@ async function initAuth() {
 
 function applyProfile(p) {
   userProfile = p;
-  localStorage.setItem('unfog_uid', p.id);
+  localStorage.setItem('scoutmap_uid', p.id);
   document.getElementById('authBtn').textContent = p.username;
 
-  // Объединяем облачный туман с локальным
   if (Array.isArray(p.revealed_cells)) {
     p.revealed_cells.forEach(c => revealedCells.add(c));
-    localStorage.setItem('unfog_cells', JSON.stringify(Array.from(revealedCells)));
+    localStorage.setItem('scoutmap_cells', JSON.stringify(Array.from(revealedCells)));
   }
   totalDistanceAllTime = Math.max(totalDistanceAllTime, Number(p.total_distance_m || 0));
   drawFogOfWar();
   updateStatsUI();
 
-  // Включаем админку для @debokiy
   if (p.role === 'admin' || p.username.toLowerCase().includes('debokiy')) {
     document.getElementById('adminBadge').style.display = 'inline-block';
     document.getElementById('adminToggleBtn').style.display = 'inline-block';
