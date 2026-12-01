@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>ScoutMap — Разведка местности</title>
+  <title>ScoutMap v3.0</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@600;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./style.css" />
@@ -16,7 +16,7 @@
 
   <!-- Верхний HUD -->
   <header class="hud-top">
-    <div class="brand-pill">
+    <div class="brand-pill" onclick="openProfileModal()">
       <span class="dot-live"></span>
       <div>
         <div class="app-title">SCOUTMAP <span id="adminBadge" class="admin-tag" style="display:none;">ADMIN</span></div>
@@ -30,13 +30,14 @@
         <span class="freeze-chip">🧊 <b id="freezeCount">0</b></span>
       </div>
       <button class="icon-btn" id="adminToggleBtn" style="display:none;" onclick="toggleAdminPanel()" title="Админ-панель">🛠️</button>
+      <button class="icon-btn" id="lbHeaderBtn" style="display:none;" onclick="openLeaderboard()" title="Рейтинг">🏆</button>
       <button class="icon-btn" onclick="openInventory()" title="Рюкзак и Стили">🎒</button>
       <button class="icon-btn" onclick="centerOnPlayer()" title="Моё местоположение">◎</button>
-      <button class="user-btn" id="authBtn" onclick="openModal('authModal')">Войти</button>
+      <button class="user-btn" id="authBtn" onclick="handleHeaderUserClick()">Войти</button>
     </div>
   </header>
 
-  <!-- Полоска активных баффов -->
+  <!-- Полоска активных баффов и локации -->
   <div class="buffs-bar" id="buffsBar"></div>
 
   <!-- Админ-симулятор @debokiy -->
@@ -56,7 +57,7 @@
       </label>
       <div class="speed-row">
         <span>Шаг: <b id="simStepLabel">25 м</b></span>
-        <input type="range" min="10" max="150" value="25" oninput="simStepMeters=Number(this.value);document.getElementById('simStepLabel').textContent=this.value+' м'" />
+        <input type="range" min="10" max="200" value="25" oninput="simStepMeters=Number(this.value);document.getElementById('simStepLabel').textContent=this.value+' м'" />
       </div>
       <div class="dpad">
         <div></div>
@@ -77,17 +78,17 @@
           <option value="legendary">Легендарный сундук</option>
           <option value="mythic">Мифический сундук</option>
         </select>
-        <button onclick="adminSpawnChestNear()">+ Сундук рядом</button>
+        <button onclick="adminSpawnChestNear()">+ Сундук</button>
       </div>
     </div>
   </section>
 
-  <!-- Нижний HUD (всегда активный авто-трекинг + цель дня) -->
+  <!-- Нижний HUD -->
   <footer class="hud-bottom">
     <div class="daily-goal-box">
       <div class="daily-goal-top">
-        <span id="dailyGoalLabel">Цель дня: 0.00 / 3.00 км или 0 / 12 секторов</span>
-        <span id="dailyGoalStatus" class="daily-badge">В процессе</span>
+        <span id="dailyGoalLabel">Сегодня: 0.00 / 3.00 км или +0.00% / 0.50% района</span>
+        <span id="dailyGoalStatus" class="daily-badge">0%</span>
       </div>
       <div class="daily-bar-bg">
         <div class="daily-bar-fill" id="dailyBarFill" style="width: 0%"></div>
@@ -100,8 +101,8 @@
         <span class="stat-val mono" id="statDist">0.00 км</span>
       </div>
       <div class="stat-box">
-        <span class="stat-lbl">ЗДАНИЯ / СЕКТОРА</span>
-        <span class="stat-val mono" id="statObjects">0 / 0</span>
+        <span class="stat-lbl">ЗДАНИЯ / РАЙОН</span>
+        <span class="stat-val mono" id="statObjects">0 / 0.0%</span>
       </div>
       <div class="stat-box">
         <span class="stat-lbl">УРОВЕНЬ</span>
@@ -110,8 +111,8 @@
     </div>
 
     <div class="controls-row-compact">
-      <button class="btn-sec" onclick="scanOsmBuildings(true)">🏢 Обновить здания</button>
-      <button class="btn-sec" onclick="clearCurrentTrail()">🧹 Сброс следа</button>
+      <button class="btn-sec" onclick="openNoteModal()">📍 Заметка</button>
+      <button class="btn-sec" onclick="refreshMapData(true)">🏢 Границы</button>
       <button class="btn-main" onclick="syncCloudProfileOnly(true)">☁️ Сохранить</button>
     </div>
   </footer>
@@ -120,14 +121,87 @@
   <div class="modal-bg" id="authModal">
     <div class="modal-box">
       <div class="modal-head">
-        <h3>Профиль ScoutMap</h3>
+        <h3>Вход в ScoutMap</h3>
         <button onclick="closeModal('authModal')">✕</button>
       </div>
-      <p class="modal-desc">Автоматическая синхронизация тумана, зданий, сундуков и стилей с Supabase.</p>
+      <p class="modal-desc">Пароль защищён криптографическим хешем SHA-256. Все районы, здания и сундуки синхронизируются с облаком.</p>
       <form onsubmit="handleAuth(event)" class="modal-form">
         <input type="text" id="inpUser" placeholder="Ник (например @debokiy)" required minlength="3" />
-        <input type="password" id="inpPass" placeholder="Пароль" required minlength="4" />
-        <button type="submit" class="btn-main">Войти / Создать</button>
+        <input type="password" id="inpPass" placeholder="Надёжный пароль" required minlength="6" />
+        <button type="submit" class="btn-main">Войти / Создать профиль</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Модалка Профиля, Паспорта районов и Настроек Лидерборда -->
+  <div class="modal-bg" id="profileModal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>🧭 Паспорт Разведчика</h3>
+        <button onclick="closeModal('profileModal')">✕</button>
+      </div>
+
+      <div class="profile-summary">
+        <div><b id="profName">Гость</b> <span class="dim-txt" id="profCityBadge">Локация определяется...</span></div>
+        <div class="prof-metrics mono">
+          <span>Город: <b id="profCityPct">0.00%</b></span>
+          <span>Район: <b id="profDistPct">0.00%</b></span>
+        </div>
+      </div>
+
+      <h4 class="sec-subtitle">Режим лидерборда (по умолчанию выключен)</h4>
+      <select id="lbModeSelect" class="full-select" onchange="changeLeaderboardMode(Number(this.value))">
+        <option value="0">0 — Выключен (полная приватность)</option>
+        <option value="1">1 — Включён: вкладка Уровень и XP</option>
+        <option value="2">2 — Включён: вкладка % зачистки города</option>
+        <option value="3">3 — Включён: вкладка % зачистки района</option>
+      </select>
+      <p class="hint-txt">При любом включённом режиме ты участвуешь во всех 3 таблицах сразу, а переключатель выбирает открытую вкладку.</p>
+
+      <h4 class="sec-subtitle">Посещённые районы (<span id="visitedCount">0</span>)</h4>
+      <div class="visited-list" id="visitedDistrictsList"></div>
+
+      <div style="display:flex;gap:8px;margin-top:12px;">
+        <button class="btn-sec" style="flex:1;" onclick="clearCurrentTrail()">🧹 Сбросить линию следа</button>
+        <button class="btn-sec" style="color:#f87171;" onclick="logoutProfile()">Выйти</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модалка Лидерборда -->
+  <div class="modal-bg" id="lbModal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>🏆 Таблица Лидеров</h3>
+        <button onclick="closeModal('lbModal')">✕</button>
+      </div>
+      <div class="lb-tabs">
+        <button class="lb-tab" id="lbTab1" onclick="switchLbTab(1)">Уровень / XP</button>
+        <button class="lb-tab" id="lbTab2" onclick="switchLbTab(2)">% Города</button>
+        <button class="lb-tab" id="lbTab3" onclick="switchLbTab(3)">% Района</button>
+      </div>
+      <div id="lbList" class="lb-list"></div>
+    </div>
+  </div>
+
+  <!-- Модалка создания заметки на карте -->
+  <div class="modal-bg" id="noteModal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>📍 Новая метка на карте</h3>
+        <button onclick="closeModal('noteModal')">✕</button>
+      </div>
+      <p class="modal-desc">Метка поставится в твоей текущей точке и будет видна игрокам на карте.</p>
+      <form onsubmit="submitMapNote(event)" class="modal-form">
+        <div class="note-icons-row" id="noteIconsRow">
+          <button type="button" class="n-icon-btn active" data-icon="📍" onclick="pickNoteIcon(this)">📍</button>
+          <button type="button" class="n-icon-btn" data-icon="⚡" onclick="pickNoteIcon(this)">⚡</button>
+          <button type="button" class="n-icon-btn" data-icon="🌲" onclick="pickNoteIcon(this)">🌲</button>
+          <button type="button" class="n-icon-btn" data-icon="⚠️" onclick="pickNoteIcon(this)">⚠️</button>
+          <button type="button" class="n-icon-btn" data-icon="💎" onclick="pickNoteIcon(this)">💎</button>
+        </div>
+        <input type="text" id="noteTextInp" placeholder="Например: Срез через двор или красивый вид" maxlength="70" required />
+        <button type="submit" class="btn-main">Поставить заметку</button>
       </form>
     </div>
   </div>
@@ -140,11 +214,11 @@
         <button onclick="closeModal('invModal')">✕</button>
       </div>
       <div class="inv-grid">
-        <div class="inv-card" id="mythicSecretCard">
+        <div class="inv-card">
           <div class="inv-icon" id="invMythicIcon">❓</div>
           <div class="inv-title" id="invMythicTitle">Секретный слот</div>
           <div class="inv-val mono" id="invMythicVal">???</div>
-          <div class="inv-sub" id="invRadarBonus">Скрыто до первой находки</div>
+          <div class="inv-sub" id="invRadarBonus">Скрыто, пока не найдёшь сам</div>
         </div>
         <div class="inv-card">
           <div class="inv-icon">🧊</div>
@@ -157,19 +231,24 @@
       <h4 class="sec-subtitle">Осколки стилей (3 осколка = открыть стиль)</h4>
       <div class="shards-row" id="shardsRow"></div>
 
-      <h4 class="sec-subtitle">Выбор стиля карты и маршрута</h4>
+      <h4 class="sec-subtitle">Выбор стиля карты и периметра</h4>
       <div class="styles-list" id="stylesList"></div>
     </div>
   </div>
 
-  <!-- Попап открытия сундука -->
+  <!-- Попап открытия сундука с рулеткой -->
   <div class="modal-bg" id="lootModal">
     <div class="modal-box loot-box">
       <div class="loot-badge" id="lootRarityBadge">СУНДУК</div>
-      <div class="loot-chest-anim">📦✨</div>
-      <h3 id="lootTitle">Сундук открыт!</h3>
-      <div id="lootItemsList" class="loot-items"></div>
-      <button class="btn-main" style="width:100%;margin-top:12px;" onclick="closeModal('lootModal')">Забрать награду</button>
+      <h3 id="lootTitle" style="margin-bottom:10px;">Открытие...</h3>
+
+      <div class="roulette-wrap" id="rouletteWrap" style="display:none;">
+        <div class="roulette-pointer"></div>
+        <div class="roulette-track" id="rouletteTrack"></div>
+      </div>
+
+      <div id="lootItemsList" class="loot-items" style="display:none;"></div>
+      <button class="btn-main" id="lootClaimBtn" style="width:100%;margin-top:14px;display:none;" onclick="closeModal('lootModal')">Забрать награду</button>
     </div>
   </div>
 
