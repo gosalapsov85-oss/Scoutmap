@@ -5,301 +5,387 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
   <title>ScoutMap 1.0</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@600;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./style.css" />
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <link rel="stylesheet" href="style.css" />
 </head>
-<body class="theme-default">
+<body>
   <div id="map"></div>
-  <canvas id="fogCanvas"></canvas>
 
+  <!-- ВЕРХНИЙ HUD (ЧИСТЫЙ, БЕЗ СТРИКА И БЕЗ ВЫЛЕЗАНИЯ ADM) -->
   <header class="hud-top">
-    <div class="brand-pill" onclick="openProfileModal()">
-      <span class="dot-live" id="gpsDot"></span>
-      <div>
-        <div class="app-title">SCOUTMAP <span class="ver-tag">1.0</span> <span id="adminBadge" class="admin-tag" style="display:none;">ADM</span></div>
-        <div class="app-sub" id="gpsStatus">Поиск GPS...</div>
+    <div class="brand-pill">
+      <span class="gps-dot" id="gps-status-dot" title="Статус GPS"></span>
+      <div class="brand-texts">
+        <div class="brand-title-row">
+          <span class="brand-name">SCOUTMAP</span>
+          <span class="brand-ver">1.0</span>
+          <span class="badge-pro hidden" id="hud-pro-badge">PRO</span>
+          <span class="badge-adm hidden" id="hud-adm-badge">ADM</span>
+        </div>
+        <div class="brand-sub" id="hud-district-sub">Определение района...</div>
       </div>
     </div>
 
     <div class="hud-actions">
-      <div class="streak-pill"><span>🔥<b id="streakCount">1</b></span><span class="freeze-chip">🧊<b id="freezeCount">0</b></span></div>
-      <button class="icon-btn" id="adminToggleBtn" style="display:none;" onclick="toggleDrawer('adminDrawer')" title="Админка">🛠️</button>
-      <button class="icon-btn" onclick="toggleDrawer('layersDrawer')" title="Слои карты">👁️</button>
-      <button class="icon-btn badge-wrap" onclick="openFriendsModal()" title="Друзья">👥<span class="red-dot" id="friendReqDot" style="display:none;"></span></button>
-      <button class="user-btn" id="authBtn" onclick="handleHeaderUserClick()">Войти</button>
+      <button class="icon-btn pro-glow-btn" id="btn-open-pro" title="ScoutMap Pro">👑</button>
+      <button class="icon-btn hidden" id="btn-open-admin" title="Админ-панель">🛠️</button>
+      <button class="icon-btn" id="btn-open-layers" title="Слои карты">👁️</button>
+      <button class="icon-btn" id="btn-open-friends" title="Друзья и рейтинг">👥</button>
+      <button class="profile-pill" id="btn-open-profile">
+        <span id="hud-username">Гость</span>
+      </button>
     </div>
   </header>
 
-  <div class="dynamic-pill-wrap">
-    <div class="compass-pill" id="compassPill" style="display:none;">
-      <span class="compass-arrow" id="compassArrow">↑</span>
-      <span id="compassText">Цель: 0 м</span>
-      <button onclick="clearNavAndCompass()">✕</button>
-    </div>
-    <div class="buffs-bar" id="buffsBar"></div>
+  <!-- ПЛАШКА ТЕКУЩЕГО РАЙОНА -->
+  <div class="district-banner" id="district-banner">
+    <span class="pin-icon">📍</span>
+    <span id="district-banner-text">Район: 0.00%</span>
   </div>
 
-  <section class="floating-drawer" id="layersDrawer">
-    <div class="drawer-head"><span>👁️ Слои на карте</span><button onclick="toggleDrawer('layersDrawer')">✕</button></div>
-    <label class="switch-row"><input type="checkbox" id="layerDistricts" checked onchange="toggleMapLayer('districts', this.checked)" /><span>Границы районов</span></label>
-    <label class="switch-row"><input type="checkbox" id="layerNotes" checked onchange="toggleMapLayer('notes', this.checked)" /><span>Заметки на карте</span></label>
-    <label class="switch-row"><input type="checkbox" id="layerFriends" checked onchange="toggleMapLayer('friends', this.checked)" /><span>Карта и метки друзей</span></label>
-    <label class="switch-row"><input type="checkbox" id="layerNav" checked onchange="toggleMapLayer('nav', this.checked)" /><span>Линия навигатора</span></label>
-  </section>
-
-  <section class="floating-drawer admin-border" id="adminDrawer">
-    <div class="drawer-head"><span style="color:#fbbf24;">🛠️ Админ (@debokiy)</span><button onclick="toggleDrawer('adminDrawer')">✕</button></div>
-    <div class="drawer-col">
-      <label class="switch-row"><input type="checkbox" id="simModeCheck" onchange="toggleSimMode(this.checked)" /><span>Симуляция GPS</span></label>
-      <label class="switch-row"><input type="checkbox" id="tapTeleportCheck" /><span>Телепорт по тапу</span></label>
-      <div class="dpad">
-        <div></div><button onclick="moveSimulated(1, 0)">▲</button><div></div>
-        <button onclick="moveSimulated(0, -1)">◀</button><button class="dpad-center" onclick="autoWalkStep()">AUTO</button><button onclick="moveSimulated(0, 1)">▶</button>
-        <div></div><button onclick="moveSimulated(-1, 0)">▼</button><div></div>
-      </div>
-      <div class="inline-row">
-        <select id="adminChestRarity">
-          <option value="common">Обычный</option><option value="rare">Редкий</option><option value="epic">Эпик</option><option value="legendary">Лега</option><option value="mythic">Мифик</option>
-        </select>
-        <button class="btn-amber" onclick="adminSpawnChestNear()">+ Сундук</button>
-      </div>
-      <div class="inline-row">
-        <input type="text" id="adminTargetUser" placeholder="Ник для бана/сброса" />
-        <button class="btn-danger" onclick="adminBanUser()">Бан</button>
-      </div>
+  <!-- ПАНЕЛЬ НАВИГАЦИИ ПО МАРШРУТУ (АКТИВНА ПРИ ПОСТРОЕНИИ ПУТИ) -->
+  <div class="nav-banner hidden" id="nav-banner">
+    <div class="nav-banner-info">
+      <div class="nav-turn-title" id="nav-turn-text">Двигайтесь по маршруту</div>
+      <div class="nav-turn-sub" id="nav-dist-text">Осталось: 0 м • ~0 мин</div>
     </div>
-  </section>
+    <button class="btn-danger-sm" id="btn-stop-nav">✕</button>
+  </div>
 
+  <!-- НИЖНИЙ HUD (РАЗГРУЖЕННЫЙ: БЕЗ ДНЕВНОЙ ПОЛОСКИ ПРОГРЕССА) -->
   <footer class="hud-bottom">
-    <div class="daily-goal-box">
-      <div class="daily-goal-top">
-        <span id="dailyGoalLabel">Сегодня: 0.00 / 3.00 км или +0.00% / 0.50%</span>
-        <span id="dailyGoalStatus" class="daily-badge">0%</span>
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-label">ПРОЙДЕНО</div>
+        <div class="stat-value" id="stat-total-km">0.00 км</div>
       </div>
-      <div class="daily-bar-bg"><div class="daily-bar-fill" id="dailyBarFill" style="width:0%"></div></div>
+      <div class="stat-card">
+        <div class="stat-label">ЗДАНИЯ / РАЙОН</div>
+        <div class="stat-value" id="stat-buildings-district">0 / 0.0%</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">УРОВЕНЬ</div>
+        <div class="stat-value" id="stat-level">1 LVL</div>
+      </div>
     </div>
 
-    <div class="stats-row">
-      <div class="stat-box"><span class="stat-lbl">ПРОЙДЕНО</span><span class="stat-val mono" id="statDist">0.00 км</span></div>
-      <div class="stat-box"><span class="stat-lbl">ЗДАНИЯ / РАЙОН</span><span class="stat-val mono" id="statObjects">0 / 0.0%</span></div>
-      <div class="stat-box"><span class="stat-lbl">УРОВЕНЬ</span><span class="stat-val mono" id="statLevel">1 LVL</span></div>
-    </div>
-
-    <div id="ultraWalkBar" style="display:none; margin-bottom:8px;">
-      <button class="btn-main" id="ultraWalkBtn" style="width:100%;" onclick="toggleUltraWalk()">▶ Начать прогулку (Ультра-режим)</button>
-    </div>
-
-    <div class="controls-row-compact">
-      <button class="btn-sec" onclick="openNavModal()">🧭 Навигатор</button>
-      <button class="btn-sec" onclick="openNoteModal()">📍 Заметка</button>
-      <button class="btn-sec" onclick="centerOnPlayer()" title="Центр">◎</button>
-      <button class="btn-main" onclick="syncCloudProfileOnly(true)">☁️</button>
+    <div class="bottom-controls">
+      <button class="action-btn" id="btn-open-nav">🧭 Навигатор</button>
+      <button class="action-btn" id="btn-add-note">📍 Заметка</button>
+      <button class="icon-square-btn" id="btn-clean-glitches" title="Очистить GPS-прострелы">🧹</button>
+      <button class="locate-btn" id="btn-center-me" title="Моё местоположение">🛰️</button>
     </div>
   </footer>
 
-  <!-- Модалка Навигатора -->
-  <div class="modal-bg" id="navModal">
-    <div class="modal-box">
-      <div class="modal-head"><h3>🧭 Пеший навигатор по районам</h3><button onclick="closeModal('navModal')">✕</button></div>
-      <h4 class="sec-subtitle">Режим прокладки маршрута</h4>
-      <div class="seg-row">
-        <button class="seg-btn active" id="navModeExplore" onclick="setNavPriority('explore')">🧭 Дворы и туман</button>
-        <button class="seg-btn" id="navModeFast" onclick="setNavPriority('fast')">⚡ Быстрый по району</button>
-      </div>
-      <p class="dim-txt" style="margin:8px 0 12px;">Маршрутизатор избегает крупных шоссе, выбирая пешеходные дорожки, парки и жилые кварталы. В режиме «Дворы и туман» дополнительно цепляет нераскрытые клетки по пути.</p>
-      <div class="drawer-col">
-        <button class="btn-main" onclick="buildExploreLoopAround()">🔄 Разведать район рядом (прогулка ~650м)</button>
-        <button class="btn-sec" onclick="enableTapDestination()">🗺️ Выбрать точку нажатием на карту</button>
-        <button class="btn-sec" id="clearNavBtn" style="display:none;color:#f87171;" onclick="clearNavAndCompass();closeModal('navModal')">✕ Сбросить текущий маршрут</button>
-      </div>
+  <!-- МЕНЮ СЛОЁВ (С ТУМБЛЕРОМ СКРЫТИЯ СУНДУКОВ) -->
+  <div class="popover-panel hidden" id="layers-popover">
+    <div class="popover-header">
+      <span>Слои карты</span>
+      <button class="close-x" data-close="layers-popover">✕</button>
     </div>
+    <label class="toggle-row">
+      <span>🌫️ Туман войны</span>
+      <input type="checkbox" id="toggle-fog" checked />
+    </label>
+    <label class="toggle-row">
+      <span>📦 Сундуки на карте</span>
+      <input type="checkbox" id="toggle-chests" checked />
+    </label>
+    <label class="toggle-row">
+      <span>👣 След маршрута</span>
+      <input type="checkbox" id="toggle-track" checked />
+    </label>
+    <label class="toggle-row">
+      <span>🏢 Захваченные здания</span>
+      <input type="checkbox" id="toggle-buildings" checked />
+    </label>
+    <label class="toggle-row">
+      <span>📌 Личные заметки</span>
+      <input type="checkbox" id="toggle-notes" checked />
+    </label>
   </div>
 
-  <!-- Модалка Друзей -->
-  <div class="modal-bg" id="friendsModal">
-    <div class="modal-box">
-      <div class="modal-head"><h3>👥 Друзья и Доступ</h3><button onclick="closeModal('friendsModal')">✕</button></div>
-      <form onsubmit="sendFriendRequest(event)" class="inline-row" style="margin-bottom:10px;">
-        <input type="text" id="friendSearchInp" placeholder="Ник друга..." required />
-        <button type="submit" class="btn-main">Добавить</button>
-      </form>
-      <div id="friendRequestsBox"></div>
-      <h4 class="sec-subtitle">Список друзей (тумблер = доверие)</h4>
-      <p class="dim-txt" style="margin-bottom:8px;">Доверенный друг видит твою геопозицию и открытую территорию поверх своей.</p>
-      <div id="friendsList" class="visited-list"></div>
-    </div>
-  </div>
-
-  <!-- Модалка Профиля -->
-  <div class="modal-bg" id="profileModal">
-    <div class="modal-box">
-      <div class="modal-head"><h3>🧭 ScoutMap 1.0 • Профиль</h3><button onclick="closeModal('profileModal')">✕</button></div>
-
-      <div class="profile-summary">
-        <div style="display:flex;justify-content:space-between;align-items:center;">
-          <b id="profName">Гость</b>
-          <span class="dim-txt" id="profCityBadge">Определение...</span>
+  <!-- МОДАЛЬНОЕ ОКНО: ПРОФИЛЬ РАЗВЕДЧИКА -->
+  <div class="modal-backdrop hidden" id="modal-profile">
+    <div class="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <h2>Паспорт разведчика</h2>
+          <span class="badge-pro hidden" id="profile-pro-badge">PRO</span>
         </div>
-        <div class="prof-metrics mono">
-          <span>Город: <b id="profCityPct">0.000%</b></span>
-          <span>Район: <b id="profDistPct">0.00%</b></span>
+        <button class="close-x" data-close="modal-profile">✕</button>
+      </div>
+
+      <!-- Блок авторизации / смены аккаунта -->
+      <div class="auth-box" id="auth-box">
+        <div class="auth-row">
+          <input type="text" id="auth-username" placeholder="Никнейм" />
+          <input type="password" id="auth-password" placeholder="Пароль" />
         </div>
-      </div>
-
-      <div class="inline-row" style="margin-bottom:10px;">
-        <button class="btn-sec" style="flex:1;" onclick="closeModal('profileModal');openInventory()">🎒 Рюкзак и Стили</button>
-        <button class="btn-sec" style="flex:1;" onclick="closeModal('profileModal');openLeaderboard()">🏆 Рейтинг</button>
-      </div>
-
-      <h4 class="sec-subtitle">Энергосбережение GPS</h4>
-      <select id="batteryModeSelect" class="full-select" onchange="changeBatteryMode(this.value)">
-        <option value="normal">⚡ Обычный (реальное время)</option>
-        <option value="saver">🔋 Энергосбережение (в фоне пишет путь)</option>
-        <option value="ultra">🪫 Ультра-сбережение (только по кнопке)</option>
-      </select>
-
-      <h4 class="sec-subtitle">Режим лидерборда</h4>
-      <select id="lbModeSelect" class="full-select" onchange="changeLeaderboardMode(Number(this.value))">
-        <option value="0">0 — Выключен (приватный режим)</option>
-        <option value="1">1 — Включён: Уровень и XP</option>
-        <option value="2">2 — Включён: % зачистки города</option>
-        <option value="3">3 — Включён: % зачистки района</option>
-        <option value="4">4 — Включён: Среди друзей</option>
-      </select>
-
-      <h4 class="sec-subtitle">Посещённые районы (<span id="visitedCount">0</span>)</h4>
-      <div class="visited-list" id="visitedDistrictsList"></div>
-
-      <div id="accountSecurityBox" style="display:none;margin-top:10px;">
-        <h4 class="sec-subtitle">Смена пароля</h4>
-        <form onsubmit="handleChangePassword(event)" class="pass-change-row">
-          <input type="password" id="oldPassInp" placeholder="Старый" required />
-          <input type="password" id="newPassInp" placeholder="Новый" required minlength="6" />
-          <button type="submit" class="btn-sec">Ок</button>
-        </form>
-      </div>
-
-      <div class="inline-row" style="margin-top:12px;">
-        <button class="btn-sec" style="flex:1;" onclick="exportBackupJson()">💾 Бэкап</button>
-        <button class="btn-sec" style="flex:1;" onclick="openPolicyModal(false)">📜 Правила</button>
-        <button class="btn-sec" style="flex:1;" onclick="clearCurrentTrail()">🧹 След</button>
-      </div>
-
-      <div id="accountDangerBox" style="display:none;margin-top:8px;" class="inline-row">
-        <button class="btn-sec" style="flex:1;" onclick="logoutProfile()">Выйти</button>
-        <button class="btn-danger" style="flex:1;" onclick="deleteAccountForever()">Удалить аккаунт</button>
-      </div>
-    </div>
-  </div>
-
-  <!-- Модалка Правил и Политики -->
-  <div class="modal-bg" id="policyModal">
-    <div class="modal-box">
-      <div class="modal-head"><h3>📜 Правила и Конфиденциальность (<span id="policyVerLabel">v1.0</span>)</h3><button id="policyCloseBtn" onclick="closeModal('policyModal')">✕</button></div>
-      <div class="policy-text">
-        <p><b>1. Правила никнеймов:</b> запрещены нецензурные выражения, оскорбления, разжигание ненависти и имитация никнеймов администрации. Нарушение ведёт к сбросу ника или блокировке аккаунта.</p>
-        <p><b>2. Геолокация и приватность:</b> координаты используются для расчёта зачистки территории и навигации. Передача живой геопозиции и карты другим игрокам отключена по умолчанию и работает только для выбранных тобой доверенных друзей.</p>
-        <p><b>3. Честная игра:</b> перемещение на транспорте автоматически фильтруется буферной проверкой маршрута.</p>
-        <p><b>4. Удаление данных:</b> ты можешь в любой момент полностью удалить свой аккаунт, заметки и историю в настройках профиля.</p>
-      </div>
-      <button class="btn-main" style="width:100%;margin-top:12px;" onclick="acceptCurrentPolicy()">Принимаю условия</button>
-    </div>
-  </div>
-
-  <!-- Модалка Входа / Регистрации -->
-  <div class="modal-bg" id="authModal">
-    <div class="modal-box">
-      <div class="modal-head"><h3>Вход в ScoutMap 1.0</h3><button onclick="closeModal('authModal')">✕</button></div>
-      <p class="modal-desc">Ник должен соответствовать правилам (без оскорблений). Пароль хешируется SHA-256.</p>
-      <form onsubmit="handleAuth(event)" class="modal-form">
-        <input type="text" id="inpUser" placeholder="Ник (3–20 символов)" required minlength="3" maxlength="20" />
-        <input type="password" id="inpPass" placeholder="Пароль (от 6 символов)" required minlength="6" />
-        <button type="submit" class="btn-main">Войти / Создать профиль</button>
-      </form>
-    </div>
-  </div>
-
-  <!-- Модалка Лидерборда -->
-  <div class="modal-bg" id="lbModal">
-    <div class="modal-box">
-      <div class="modal-head"><h3>🏆 Таблица Лидеров</h3><button onclick="closeModal('lbModal')">✕</button></div>
-      <div class="lb-tabs-4">
-        <button class="lb-tab" id="lbTab1" onclick="switchLbTab(1)">LVL / XP</button>
-        <button class="lb-tab" id="lbTab2" onclick="switchLbTab(2)">% Города</button>
-        <button class="lb-tab" id="lbTab3" onclick="switchLbTab(3)">% Района</button>
-        <button class="lb-tab" id="lbTab4" onclick="switchLbTab(4)">Друзья</button>
-      </div>
-      <div id="lbCityFilterWrap" style="display:none; margin-bottom:9px;">
-        <select id="lbCitySelect" class="full-select" onchange="renderCityLeaderboard(this.value)"></select>
-      </div>
-      <div id="lbList" class="lb-list"></div>
-    </div>
-  </div>
-
-  <!-- Модалка Заметки -->
-  <div class="modal-bg" id="noteModal">
-    <div class="modal-box">
-      <div class="modal-head"><h3>📍 Новая метка на карте</h3><button onclick="closeModal('noteModal')">✕</button></div>
-      <form onsubmit="submitMapNote(event)" class="modal-form">
-        <div class="seg-row">
-          <button type="button" class="seg-btn active" id="notePubBtn" onclick="setNotePrivacy(false)">🌐 Публичная</button>
-          <button type="button" class="seg-btn" id="notePrivBtn" onclick="setNotePrivacy(true)">🔒 Приватная (только мне)</button>
-        </div>
-        <div class="note-icons-row">
-          <button type="button" class="n-icon-btn active" data-icon="📍" onclick="pickNoteIcon(this)">📍</button>
-          <button type="button" class="n-icon-btn" data-icon="⚡" onclick="pickNoteIcon(this)">⚡</button>
-          <button type="button" class="n-icon-btn" data-icon="🌲" onclick="pickNoteIcon(this)">🌲</button>
-          <button type="button" class="n-icon-btn" data-icon="⚠️" onclick="pickNoteIcon(this)">⚠️</button>
-          <button type="button" class="n-icon-btn" data-icon="💎" onclick="pickNoteIcon(this)">💎</button>
-        </div>
-        <input type="text" id="noteTextInp" placeholder="Текст заметки (работает и офлайн)" maxlength="70" required />
-        <button type="submit" class="btn-main">Сохранить заметку</button>
-      </form>
-    </div>
-  </div>
-
-  <!-- Модалка Инвентаря -->
-  <div class="modal-bg" id="invModal">
-    <div class="modal-box">
-      <div class="modal-head"><h3>🎒 Рюкзак и Стили</h3><button onclick="closeModal('invModal')">✕</button></div>
-      <div class="inv-grid">
-        <div class="inv-card">
-          <div class="inv-icon" id="invMythicIcon">❓</div>
-          <div class="inv-title" id="invMythicTitle">Секретный слот</div>
-          <div class="inv-val mono" id="invMythicVal">???</div>
-          <div class="inv-sub" id="invRadarBonus">Скрыто до первой находки</div>
-        </div>
-        <div class="inv-card">
-          <div class="inv-icon">🧊</div>
-          <div class="inv-title">Заморозка стрика</div>
-          <div class="inv-val mono"><span id="invFreezes">0</span> шт.</div>
-          <div class="inv-sub">Спасает серию при пропуске</div>
+        <div class="auth-buttons">
+          <button class="btn-primary-sm" id="btn-login">Войти / Регистрация</button>
+          <button class="btn-secondary-sm" id="btn-sync-now">☁️ Синхронизировать</button>
         </div>
       </div>
-      <h4 class="sec-subtitle">Осколки стилей (3 шт. = открыть)</h4>
-      <div class="shards-row" id="shardsRow"></div>
-      <h4 class="sec-subtitle">Стиль карты и периметра</h4>
-      <div class="styles-list" id="stylesList"></div>
-    </div>
-  </div>
 
-  <!-- Попап открытия сундука -->
-  <div class="modal-bg" id="lootModal">
-    <div class="modal-box loot-box">
-      <div class="loot-badge" id="lootRarityBadge">СУНДУК</div>
-      <h3 id="lootTitle" style="margin-bottom:10px;">Открытие...</h3>
-      <div class="roulette-wrap" id="rouletteWrap" style="display:none;">
-        <div class="roulette-pointer"></div>
-        <div class="roulette-track" id="rouletteTrack"></div>
+      <!-- Прогресс уровня (прогрессивная шкала от 2500 XP) -->
+      <div class="card-section">
+        <div class="row-between">
+          <strong id="profile-lvl-title">Уровень 1</strong>
+          <span class="muted-text" id="profile-xp-text">0 / 2 500 XP</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="profile-xp-bar" style="width: 0%"></div>
+        </div>
       </div>
-      <div id="lootItemsList" class="loot-items" style="display:none;"></div>
-      <button class="btn-main" id="lootClaimBtn" style="width:100%;margin-top:14px;display:none;" onclick="closeModal('lootModal')">Забрать</button>
+
+      <!-- ИНТЕРАКТИВНЫЙ БЛОК СТРИКА И ЗАМОРОЗОК -->
+      <div class="card-section streak-card" id="profile-streak-toggle" role="button" tabindex="0">
+        <div class="row-between">
+          <div class="streak-main">
+            <span class="streak-fire">🔥 <strong id="profile-streak-days">0 дн.</strong></span>
+            <span class="streak-freeze">🧊 <strong id="profile-freezes-count">0/2</strong></span>
+          </div>
+          <span class="muted-text">Условия ▼</span>
+        </div>
+
+        <div class="streak-details hidden" id="profile-streak-details">
+          <p class="small-desc">
+            Чтобы продлить серию сегодня, пройдите <strong>3.00 км</strong> или откройте <strong>+0.50%</strong> нового района.
+          </p>
+          <div class="row-between small-desc">
+            <span>Прогресс за сегодня:</span>
+            <strong id="streak-today-progress">0.00 / 3.00 км (0.00%)</strong>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="streak-today-bar" style="width: 0%"></div>
+          </div>
+          <div class="small-desc muted-text" id="freeze-limit-hint">
+            Лимит заморозок: 2 (с ScoutMap Pro — 3).
+          </div>
+          <button class="btn-pro-action hidden" id="btn-pro-restore-streak">
+            ⚡ Экстренно восстановить стрик (Pro)
+          </button>
+        </div>
+      </div>
+
+      <!-- Статус подписки Pro и закрытый канал -->
+      <div class="card-section pro-status-card">
+        <div class="row-between">
+          <div>
+            <strong>ScoutMap Pro</strong>
+            <div class="small-desc" id="profile-pro-status">Не активна</div>
+          </div>
+          <button class="btn-pro-sm" id="btn-profile-to-pro">Тарифы</button>
+        </div>
+        <a href="https://t.me/debokiyy" target="_blank" rel="noopener" class="btn-channel hidden" id="btn-pro-channel">
+          📢 Закрытый канал Pro (опросы и идеи)
+        </a>
+      </div>
+
+      <!-- Коллекция 45 стилей -->
+      <div class="card-section">
+        <div class="row-between">
+          <strong>Стили карты и следа (<span id="styles-unlocked-count">1</span>/45)</strong>
+          <span class="small-desc" id="style-shard-rule">3 осколка = 1 стиль</span>
+        </div>
+        <div class="styles-filter" id="styles-rarity-tabs">
+          <button class="tab-btn active" data-rarity="common">Обычные</button>
+          <button class="tab-btn" data-rarity="rare">Редкие</button>
+          <button class="tab-btn" data-rarity="epic">Эпик</button>
+          <button class="tab-btn" data-rarity="legendary">Легенд.</button>
+          <button class="tab-btn" data-rarity="mythic">Мифик</button>
+        </div>
+        <div class="styles-grid" id="styles-grid"></div>
+      </div>
+
+      <!-- История прогулок -->
+      <div class="card-section">
+        <strong>История завершённых прогулок</strong>
+        <div class="walks-list" id="walks-history-list">
+          <div class="muted-text small-desc">Завершённых прогулок пока нет</div>
+        </div>
+      </div>
+
+      <!-- Опасная зона: полный сброс территории -->
+      <div class="card-section danger-zone">
+        <div class="row-between">
+          <div>
+            <strong>Сброс территории</strong>
+            <div class="small-desc">Очистить туман, след, здания и районы</div>
+          </div>
+          <button class="btn-danger-sm" id="btn-reset-territory">Сбросить</button>
+        </div>
+      </div>
     </div>
   </div>
 
-  <div id="toast" class="toast"></div>
-  <script src="./app.js"></script>
+  <!-- МОДАЛЬНОЕ ОКНО: КРАСИВОЕ МЕНЮ ПОКУПКИ SCOUTMAP PRO + ДОСКА ПОЧЁТА -->
+  <div class="modal-backdrop hidden" id="modal-pro">
+    <div class="modal-card pro-modal-card">
+      <div class="pro-hero">
+        <button class="close-x pro-close" data-close="modal-pro">✕</button>
+        <div class="pro-crown">👑</div>
+        <h2>SCOUTMAP PRO</h2>
+        <p>Максимум возможностей для исследователей города и поддержка разработки</p>
+        <div class="server-priority-pill" id="pro-server-status">
+          ⚡ Канал серверов: Обычная очередь
+        </div>
+      </div>
+
+      <!-- Таблица сравнения Обычный vs Pro -->
+      <div class="pro-compare-table">
+        <div class="compare-row compare-head">
+          <span>Возможность</span>
+          <span>Обычный</span>
+          <span class="pro-col">PRO</span>
+        </div>
+        <div class="compare-row">
+          <span>Открытие стилей (45 шт.)</span>
+          <span>3 сундука</span>
+          <span class="pro-col">1 сундук</span>
+        </div>
+        <div class="compare-row">
+          <span>Максимум заморозок стрика</span>
+          <span>2 🧊</span>
+          <span class="pro-col">3 🧊</span>
+        </div>
+        <div class="compare-row">
+          <span>Приоритет серверов (Overpass/OSRM)</span>
+          <span>Очередь</span>
+          <span class="pro-col">Параллельно ⚡</span>
+        </div>
+        <div class="compare-row">
+          <span>Экстренное восстановление стрика</span>
+          <span>—</span>
+          <span class="pro-col">Доступно 🔥</span>
+        </div>
+        <div class="compare-row">
+          <span>Закрытый канал с опросами</span>
+          <span>—</span>
+          <span class="pro-col">Доступ 📢</span>
+        </div>
+        <div class="compare-row">
+          <span>Доска почёта разведчиков</span>
+          <span>—</span>
+          <span class="pro-col">За «Навсегда» 🏆</span>
+        </div>
+      </div>
+
+      <!-- Выбор тарифа -->
+      <div class="tariffs-grid" id="pro-tariffs-grid">
+        <div class="tariff-card" data-plan="1 месяц" data-price="50">
+          <div class="tariff-period">1 месяц</div>
+          <div class="tariff-price">50 ₽</div>
+        </div>
+        <div class="tariff-card selected" data-plan="3 месяца" data-price="130">
+          <span class="tariff-badge">Выгодно</span>
+          <div class="tariff-period">3 месяца</div>
+          <div class="tariff-price">130 ₽</div>
+        </div>
+        <div class="tariff-card" data-plan="6 месяцев" data-price="225">
+          <div class="tariff-period">6 месяцев</div>
+          <div class="tariff-price">225 ₽</div>
+        </div>
+        <div class="tariff-card" data-plan="1 год" data-price="400">
+          <div class="tariff-period">1 год</div>
+          <div class="tariff-price">400 ₽</div>
+        </div>
+        <div class="tariff-card tariff-forever" data-plan="Навсегда" data-price="500">
+          <span class="tariff-badge gold">🏆 Доска почёта</span>
+          <div class="tariff-period">Навсегда</div>
+          <div class="tariff-price">500 ₽</div>
+        </div>
+      </div>
+
+      <a id="btn-buy-pro-tg" href="https://t.me/debokiyy" target="_blank" rel="noopener" class="btn-tg-buy">
+        Оформить «3 месяца — 130 ₽» в Telegram (@debokiyy)
+      </a>
+
+      <!-- ДОСКА ПОЧЁТА (ТОЛЬКО ПОКУПКА НАВСЕГДА) -->
+      <div class="honor-board-box">
+        <div class="honor-header">
+          <span>🏆 ДОСКА ПОЧЁТА PRO НАВСЕГДА</span>
+        </div>
+        <div class="honor-list" id="honor-board-list">
+          <div class="muted-text small-desc">Загрузка списка легенд...</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- МОДАЛЬНОЕ ОКНО: АДМИН-ПАНЕЛЬ (ВЫДАЧА PRO + КОМПЕНСАЦИЯ ДНЕЙ) -->
+  <div class="modal-backdrop hidden" id="modal-admin">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>🛠️ Админ-панель ScoutMap</h2>
+        <button class="close-x" data-close="modal-admin">✕</button>
+      </div>
+
+      <div class="card-section">
+        <strong>Выдать / продлить ScoutMap Pro</strong>
+        <div class="admin-form">
+          <input type="text" id="adm-pro-user" placeholder="Ник игрока" />
+          <select id="adm-pro-duration">
+            <option value="30">1 месяц (30 дней)</option>
+            <option value="90">3 месяца (90 дней)</option>
+            <option value="180">6 месяцев (180 дней)</option>
+            <option value="365">1 год (365 дней)</option>
+            <option value="forever">Навсегда (+ Доска почёта)</option>
+          </select>
+          <button class="btn-primary-sm" id="btn-adm-grant-pro">Выдать Pro</button>
+        </div>
+      </div>
+
+      <div class="card-section">
+        <strong>Компенсация дней (если упали серверы)</strong>
+        <div class="admin-form">
+          <input type="number" id="adm-comp-days" min="1" max="365" value="3" placeholder="Дней" />
+          <input type="text" id="adm-comp-target" placeholder="Ник (пусто = ВСЕМ активным Pro)" />
+          <input type="text" id="adm-comp-reason" value="Сбой серверов карт" placeholder="Причина" />
+          <button class="btn-pro-action" id="btn-adm-compensate">🎁 Начислить компенсацию</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- МОДАЛЬНОЕ ОКНО: НАВИГАТОР -->
+  <div class="modal-backdrop hidden" id="modal-nav">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>🧭 Пеший навигатор</h2>
+        <button class="close-x" data-close="modal-nav">✕</button>
+      </div>
+      <div class="card-section">
+        <p class="small-desc">Введите адрес или нажмите на любую точку на карте, чтобы построить маршрут с вибро-подсказками на поворотах.</p>
+        <input type="text" id="nav-search-input" placeholder="Например: Парк Лианозово или адрес" />
+        <div class="auth-buttons" style="margin-top: 8px;">
+          <button class="btn-primary-sm" id="btn-nav-search">Построить маршрут</button>
+          <button class="btn-secondary-sm" id="btn-nav-nearest-chest">📦 К ближайшему сундуку</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- МОДАЛЬНОЕ ОКНО: ДРУЗЬЯ -->
+  <div class="modal-backdrop hidden" id="modal-friends">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h2>👥 Разведчики и топ</h2>
+        <button class="close-x" data-close="modal-friends">✕</button>
+      </div>
+      <div class="card-section">
+        <div id="leaderboard-list" class="honor-list">
+          <div class="muted-text small-desc">Загрузка таблицы лидеров...</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ВСПЛЫВАЮЩИЕ УВЕДОМЛЕНИЯ -->
+  <div class="toast-container" id="toast-container"></div>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="app.js"></script>
 </body>
 </html>
