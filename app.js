@@ -122,7 +122,7 @@ if (state.daily.date !== todayStr()) {
 let chestMarkers = {}, noteMarkers = [], friendMarkers = [], buildingLayers = [], loopLayers = [], districtBorderLayers = [];
 let frontierLayer = null, friendFrontierLayer = null, userProfile = null;
 let lastOsmScanPos = null, lastGeoLookupPos = null, lastCloudSyncAt = 0;
-let simMode = false, simStepMeters = 25, autoWalkInterval = null;
+let simMode = false, autoWalkInterval = null;
 
 function saveLocalState() {
   localStorage.setItem('sm_cells_v5', JSON.stringify(Array.from(state.revealedCells)));
@@ -237,6 +237,7 @@ function initMap() {
   applyBatteryModeUI();
   rebuildTerritoryFrontier();
   updateLeaderboardVisibility();
+  updateBuffsUI();
   updateStatsUI();
   renderAllNotes();
   syncNotesWithCloud();
@@ -376,6 +377,7 @@ function creditCellsToLocation(cellCount, prevDistrictPct, countTowardsDaily) {
     state.daily.districtPctGain += Math.max(0, getDistrictCompletionPct() - prevDistrictPct);
     checkDailyGoalCompletion();
   }
+  updateBuffsUI();
 }
 
 function rebuildTerritoryFrontier() {
@@ -462,6 +464,9 @@ async function detectLocationAndDistricts(manual = false) {
       }
       if (city && !state.visitedCities[city]) {
         state.visitedCities[city] = { firstVisit: todayStr(), cells: 0, areaKm2: CITY_AREAS_KM2[city] || 850 };
+      }
+      if (!simMode) {
+        document.getElementById('gpsStatus').textContent = state.currentDistrict || state.currentCity || 'GPS активен';
       }
       saveLocalState();
       updateBuffsUI();
@@ -604,7 +609,7 @@ function checkLoopCapture() {
 }
 
 // ==========================================
-// 2. ПЕШИЙ НАВИГАТОР ЧЕРЕЗ РАЙОНЫ И ДВОРЫ (БЕЗ ШОССЕ)
+// 2. ПЕШИЙ НАВИГАТОР ПО РАЙОНАМ И ДВОРАМ (БЕЗ ЛИШНИХ КРЮКОВ И ШОССЕ)
 // ==========================================
 function openNavModal() {
   document.getElementById('clearNavBtn').style.display = navDest ? 'block' : 'none';
@@ -626,11 +631,11 @@ function enableTapDestination() {
 
 async function buildExploreLoopAround() {
   closeModal('navModal');
-  let bestLat = currentPos[0] + 0.0028, bestLng = currentPos[1] + 0.0042, minKnown = 999;
+  let bestLat = currentPos[0] + 0.0022, bestLng = currentPos[1] + 0.0034, minKnown = 999;
   for (let a = 0; a < 12; a++) {
     const rad = (a * 30) * Math.PI / 180;
-    const tLat = currentPos[0] + Math.cos(rad) * 0.0032;
-    const tLng = currentPos[1] + Math.sin(rad) * 0.0052;
+    const tLat = currentPos[0] + Math.cos(rad) * 0.0024;
+    const tLng = currentPos[1] + Math.sin(rad) * 0.0038;
     const bLa = Math.floor(tLat / CELL_LAT), bLn = Math.floor(tLng / CELL_LNG);
     let known = 0;
     for (let i = -3; i <= 3; i++) for (let j = -3; j <= 3; j++) if (state.revealedCells.has(`${bLa + i}_${bLn + j}`)) known++;
@@ -639,9 +644,13 @@ async function buildExploreLoopAround() {
   await buildPedestrianRoute(bestLat, bestLng, 'Разведка района');
 }
 
-// Оценка маршрута: штрафуем крупные шоссе (МКАД, проспекты, магистрали) и поощряем дворы, парки и туман
-function scoreNeighborhoodRoute(route, mode) {
-  let score = -route.distance * 0.15;
+function scoreNeighborhoodRoute(route, mode, baseDistance) {
+  // Жёстко отсекаем любые крюки длиннее +25% от прямого пешего пути (и не более +250 м)
+  if (baseDistance && route.distance > Math.min(baseDistance * 1.25, baseDistance + 250)) {
+    return { score: -999999, unrevealedHits: 0 };
+  }
+
+  let score = -route.distance * 1.0;
   const legs = route.legs || [];
   let unrevealedHits = 0;
 
@@ -649,18 +658,17 @@ function scoreNeighborhoodRoute(route, mode) {
     (leg.steps || []).forEach(step => {
       const name = (step.name || '').toLowerCase();
       const ref = (step.ref || '').toLowerCase();
-      // Штраф за крупные шоссе и магистрали
-      if (/(шоссе|мкад|хорда|проспект|магистраль|эстакада|развязка|м-1|м-2|м-4|м-9|м-11)/i.test(name) || ref) {
-        score -= step.distance * 1.8;
+      // Штраф за крупные шоссе, проспекты и кольца
+      if (/(шоссе|мкад|хорда|проспект|магистраль|эстакада|развязка|садовое кольцо|бульварное кольцо)/i.test(name) || ref) {
+        score -= step.distance * 2.5;
       }
-      // Бонус за внутрирайонные улицы, аллеи, бульвары, парки и дворовые проезды
-      if (/(улица|переулок|проезд|бульвар|аллея|парк|сквер|тропа|набережная)/i.test(name) || !name) {
-        score += step.distance * 0.45;
+      // Бонус за тихие внутрирайонные улицы, переулки, парки и дворы
+      if (/(улица|переулок|проезд|аллея|парк|сквер|тропа)/i.test(name) || !name) {
+        score += step.distance * 0.25;
       }
     });
   });
 
-  // Считаем, сколько неразведанных клеток открывает этот маршрут
   const coords = route.geometry?.coordinates || [];
   for (let i = 0; i < coords.length; i += 2) {
     const [ln, la] = coords[i];
@@ -668,11 +676,7 @@ function scoreNeighborhoodRoute(route, mode) {
     if (!state.revealedCells.has(key)) unrevealedHits++;
   }
 
-  if (mode === 'explore') {
-    score += unrevealedHits * 35;
-  } else {
-    score += unrevealedHits * 6;
-  }
+  score += unrevealedHits * (mode === 'explore' ? 8 : 2);
   return { score, unrevealedHits };
 }
 
@@ -689,28 +693,33 @@ async function buildPedestrianRoute(destLat, destLng, label = 'Цель') {
   compassTarget = { lat: destLat, lng: destLng, label };
   updateCompassUI();
 
+  const straightDist = haversineMeters(currentPos[0], currentPos[1], destLat, destLng);
+
   try {
-    const midLat = (currentPos[0] + destLat) / 2;
-    const midLng = (currentPos[1] + destLng) / 2;
-    const dLat = (destLng - currentPos[1]) * 0.24;
-    const dLng = -(destLat - currentPos[0]) * 0.24;
+    const directRoutes = await fetchOsrmCandidate(`${currentPos[1]},${currentPos[0]};${destLng},${destLat}`);
+    let allCandidates = [...directRoutes];
 
-    // Запрашиваем прямой путь (с альтернативами) + 2 внутрирайонных обхода через соседние кварталы
-    const [directRoutes, leftRoutes, rightRoutes] = await Promise.all([
-      fetchOsrmCandidate(`${currentPos[1]},${currentPos[0]};${destLng},${destLat}`),
-      fetchOsrmCandidate(`${currentPos[1]},${currentPos[0]};${midLng + dLng},${midLat + dLat};${destLng},${destLat}`),
-      fetchOsrmCandidate(`${currentPos[1]},${currentPos[0]};${midLng - dLng},${midLat - dLat};${destLng},${destLat}`)
-    ]);
+    // Пробуем 2 лёгких сдвига (на 10% вбок) только если маршрут длиннее 250 метров
+    if (straightDist > 250) {
+      const midLat = (currentPos[0] + destLat) / 2;
+      const midLng = (currentPos[1] + destLng) / 2;
+      const dLat = (destLng - currentPos[1]) * 0.10;
+      const dLng = -(destLat - currentPos[0]) * 0.10;
 
-    const allCandidates = [...directRoutes, ...leftRoutes, ...rightRoutes];
+      const [leftRoutes, rightRoutes] = await Promise.all([
+        fetchOsrmCandidate(`${currentPos[1]},${currentPos[0]};${midLng + dLng},${midLat + dLat};${destLng},${destLat}`),
+        fetchOsrmCandidate(`${currentPos[1]},${currentPos[0]};${midLng - dLng},${midLat - dLat};${destLng},${destLat}`)
+      ]);
+      allCandidates.push(...leftRoutes, ...rightRoutes);
+    }
+
     if (allCandidates.length > 0) {
+      const baseDist = directRoutes[0]?.distance || straightDist;
       let best = allCandidates[0];
-      let bestMeta = scoreNeighborhoodRoute(best, navPriority);
+      let bestMeta = scoreNeighborhoodRoute(best, navPriority, baseDist);
 
       allCandidates.slice(1).forEach(cand => {
-        // Не уводим дальше чем на +35% от самого короткого пути
-        if (cand.distance > directRoutes[0]?.distance * 1.35) return;
-        const meta = scoreNeighborhoodRoute(cand, navPriority);
+        const meta = scoreNeighborhoodRoute(cand, navPriority, baseDist);
         if (meta.score > bestMeta.score) {
           best = cand;
           bestMeta = meta;
@@ -723,7 +732,7 @@ async function buildPedestrianRoute(destLat, destLng, label = 'Цель') {
       if (state.layers.nav) navRouteLine.addTo(map);
 
       const modeLabel = navPriority === 'explore' ? 'Дворы и туман' : 'По району';
-      showToast(`🧭 ${modeLabel}: ${Math.round(best.distance)} м (+${bestMeta.unrevealedHits} нов. зон)`);
+      showToast(`🧭 ${modeLabel}: ${Math.round(best.distance)} м`);
     }
   } catch (_) {
     showToast('Компас наведён напрямую на цель');
@@ -778,6 +787,7 @@ function startGpsWatcher() {
         if (trailPoints.length <= 1) trailPoints = [currentPos];
         routeLine.setLatLngs(trailPoints);
         map.setView(currentPos, 16);
+        document.getElementById('gpsStatus').textContent = `${state.currentDistrict || 'GPS'} (±${Math.round(acc)}м)`;
         revealPointCircle(currentPos[0], currentPos[1], false, false);
         syncServerChestsWithin3Km(currentPos[0], currentPos[1]);
         refreshMapData(false);
@@ -1394,6 +1404,7 @@ function updateStatsUI() {
   const badge = document.getElementById('dailyGoalStatus');
   badge.textContent = state.daily.completed ? 'День засчитан ✓' : `${Math.round(bestPct)}%`;
   badge.classList.toggle('done', state.daily.completed);
+  updateBuffsUI();
 }
 
 function changeBatteryMode(m) { state.batteryMode = m; saveLocalState(); applyBatteryModeUI(); }
