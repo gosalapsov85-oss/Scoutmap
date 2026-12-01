@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>ScoutMap v4.0</title>
+  <title>ScoutMap v1.0</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@600;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./style.css" />
@@ -14,13 +14,13 @@
   <div id="map"></div>
   <canvas id="fogCanvas"></canvas>
 
-  <!-- Верхний HUD (компактный, ник не обрезается) -->
+  <!-- Верхний компактный HUD -->
   <header class="hud-top">
     <div class="brand-pill" onclick="openProfileModal()">
       <span class="dot-live" id="gpsDot"></span>
-      <div>
+      <div class="brand-texts">
         <div class="app-title">SCOUTMAP <span id="adminBadge" class="admin-tag" style="display:none;">ADM</span></div>
-        <div class="app-sub" id="gpsStatus">Авто-трекинг...</div>
+        <div class="app-sub" id="gpsStatus">Поиск GPS...</div>
       </div>
     </div>
 
@@ -30,31 +30,35 @@
         <span class="freeze-chip">🧊<b id="freezeCount">0</b></span>
       </div>
       <button class="icon-btn" id="adminToggleBtn" style="display:none;" onclick="toggleAdminPanel()" title="Админка">🛠️</button>
-      <button class="icon-btn" id="lbHeaderBtn" style="display:none;" onclick="openLeaderboard()" title="Рейтинг">🏆</button>
-      <button class="icon-btn" onclick="openInventory()" title="Рюкзак">🎒</button>
-      <button class="icon-btn" onclick="centerOnPlayer()" title="Центр">◎</button>
+      <button class="icon-btn" onclick="toggleLayersPopover()" title="Слои карты">👁️</button>
+      <button class="icon-btn" onclick="openFriendsModal()" title="Друзья">
+        👥<span class="badge-dot" id="friendReqDot" style="display:none;"></span>
+      </button>
       <button class="user-btn" id="authBtn" onclick="handleHeaderUserClick()">Войти</button>
     </div>
   </header>
 
-  <!-- Плашки активных баффов и района -->
-  <div class="buffs-bar" id="buffsBar"></div>
+  <!-- Выпадающий поповер слоёв карты -->
+  <div class="layers-popover" id="layersPopover">
+    <div class="pop-title">Слои карты</div>
+    <label class="layer-toggle"><span>🗺️ Границы районов</span><input type="checkbox" id="layerDistrictsChk" checked onchange="toggleMapLayer('districts', this.checked)"></label>
+    <label class="layer-toggle"><span>📍 Заметки на карте</span><input type="checkbox" id="layerNotesChk" checked onchange="toggleMapLayer('notes', this.checked)"></label>
+    <label class="layer-toggle"><span>👥 Карта друзей</span><input type="checkbox" id="layerFriendsChk" checked onchange="toggleMapLayer('friends', this.checked)"></label>
+    <label class="layer-toggle"><span>🧭 Подсказки навигатора</span><input type="checkbox" id="layerNavChk" checked onchange="toggleMapLayer('nav', this.checked)"></label>
+  </div>
 
-  <!-- Админ-симулятор @debokiy -->
+  <!-- Динамическая верхняя пилюля (Автокомпас / Навигатор / Баффы) -->
+  <div class="dynamic-pill-bar" id="dynamicBar"></div>
+
+  <!-- Админ-панель @debokiy (симулятор + модерация) -->
   <section class="admin-drawer" id="adminDrawer">
     <div class="admin-head">
-      <span>🛠️ Симулятор (@debokiy)</span>
+      <span>🛠️ Админ-центр (@debokiy)</span>
       <button onclick="toggleAdminPanel()">✕</button>
     </div>
     <div class="admin-controls">
-      <label class="switch-row">
-        <input type="checkbox" id="simModeCheck" onchange="toggleSimMode(this.checked)" />
-        <span>Симуляция GPS</span>
-      </label>
-      <label class="switch-row">
-        <input type="checkbox" id="tapTeleportCheck" />
-        <span>Телепорт по тапу на карту</span>
-      </label>
+      <label class="switch-row"><input type="checkbox" id="simModeCheck" onchange="toggleSimMode(this.checked)" /><span>Симуляция GPS</span></label>
+      <label class="switch-row"><input type="checkbox" id="tapTeleportCheck" /><span>Телепорт по тапу</span></label>
       <div class="speed-row">
         <span>Шаг: <b id="simStepLabel">25 м</b></span>
         <input type="range" min="10" max="200" value="25" oninput="simStepMeters=Number(this.value);document.getElementById('simStepLabel').textContent=this.value+' м'" />
@@ -76,6 +80,13 @@
         </select>
         <button onclick="adminSpawnChestNear()">+ Сундук</button>
       </div>
+      <div class="admin-mod-box">
+        <input type="text" id="adminTargetUser" placeholder="Ник для бана / разбана" />
+        <div style="display:flex;gap:5px;margin-top:5px;">
+          <button class="btn-danger-sm" style="flex:1;" onclick="adminToggleBan(true)">Бан</button>
+          <button class="btn-sec" style="flex:1;padding:6px;" onclick="adminToggleBan(false)">Разбан</button>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -86,14 +97,12 @@
         <span id="dailyGoalLabel">Сегодня: 0.00 / 3.00 км или +0.00% / 0.50% района</span>
         <span id="dailyGoalStatus" class="daily-badge">0%</span>
       </div>
-      <div class="daily-bar-bg">
-        <div class="daily-bar-fill" id="dailyBarFill" style="width: 0%"></div>
-      </div>
+      <div class="daily-bar-bg"><div class="daily-bar-fill" id="dailyBarFill" style="width: 0%"></div></div>
     </div>
 
     <div class="stats-row">
       <div class="stat-box">
-        <span class="stat-lbl">ВСЕГО ПРОЙДЕНО</span>
+        <span class="stat-lbl">ПРОЙДЕНО</span>
         <span class="stat-val mono" id="statDist">0.00 км</span>
       </div>
       <div class="stat-box">
@@ -106,61 +115,78 @@
       </div>
     </div>
 
-    <!-- Кнопка старта прогулки появляется только в режиме Ультра-сбережения -->
     <div id="ultraWalkBar" style="display:none; margin-bottom:8px;">
       <button class="btn-main" id="ultraWalkBtn" style="width:100%;" onclick="toggleUltraWalk()">▶ Начать прогулку (Ультра-режим)</button>
     </div>
 
     <div class="controls-row-compact">
+      <button class="btn-sec" onclick="openNavigatorModal()">🧭 Навигатор</button>
       <button class="btn-sec" onclick="openNoteModal()">📍 Заметка</button>
-      <button class="btn-sec" onclick="refreshMapData(true)">🏢 Границы</button>
-      <button class="btn-main" onclick="syncCloudProfileOnly(true)">☁️ Сохранить</button>
+      <button class="btn-main" onclick="syncCloudProfileOnly(true)">☁️ Синк</button>
     </div>
   </footer>
 
-  <!-- Напоминание о полном доступе к GPS -->
-  <div class="modal-bg" id="gpsPermModal">
+  <!-- Модалка Пешего Навигатора -->
+  <div class="modal-bg" id="navModal">
     <div class="modal-box">
       <div class="modal-head">
-        <h3>📡 Нужен фоновый доступ к GPS</h3>
-        <button onclick="dismissGpsPrompt()">✕</button>
+        <h3>🧭 Пеший Навигатор OSM</h3>
+        <button onclick="closeModal('navModal')">✕</button>
       </div>
-      <p class="modal-desc">Чтобы ScoutMap засчитывал прогулки, сундуки и районы с выключенным экраном, включи в настройках телефона: <b>Разрешения → Местоположение → Разрешать в любом режиме</b>.</p>
-      <div style="display:flex;gap:8px;">
-        <button class="btn-sec" style="flex:1;" onclick="dismissGpsPrompt()">Позже</button>
-        <button class="btn-main" style="flex:1;" onclick="requestBgGpsAgain()">Проверить снова</button>
+      <p class="modal-desc">Выбери режим прокладки маршрута: быстрый путь по тротуарам или обход через неразведанные кварталы.</p>
+
+      <div class="nav-mode-grid">
+        <button class="nav-mode-btn active" id="navModeFast" onclick="selectNavPriority('fast')">
+          <b>⚡ Быстрый</b><span>Минимум времени в пути</span>
+        </button>
+        <button class="nav-mode-btn" id="navModeExplore" onclick="selectNavPriority('explore')">
+          <b>🧭 Разведка</b><span>Через туман и сундуки</span>
+        </button>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:12px;">
+        <button class="btn-main" onclick="buildAutoExploreLoop()">🔄 Разведать ближайший квартал (круговой)</button>
+        <button class="btn-sec" onclick="enableMapPickForNav()">🎯 Указать точку тапом на карте</button>
+        <button class="btn-sec" id="clearNavBtn" style="display:none;color:#f87171;" onclick="clearActiveRoute()">✕ Сбросить текущий маршрут</button>
       </div>
     </div>
   </div>
 
-  <!-- Модалка входа / регистрации -->
-  <div class="modal-bg" id="authModal">
+  <!-- Модалка Друзей (обычные и доверенные Snap Map) -->
+  <div class="modal-bg" id="friendsModal">
     <div class="modal-box">
       <div class="modal-head">
-        <h3>Вход в ScoutMap</h3>
-        <button onclick="closeModal('authModal')">✕</button>
+        <h3>👥 Друзья и Доверие</h3>
+        <button onclick="closeModal('friendsModal')">✕</button>
       </div>
-      <p class="modal-desc">Учётная запись защищена SHA-256. Восстановление пароля отключено — запомни или сохрани свой пароль.</p>
-      <form onsubmit="handleAuth(event)" class="modal-form">
-        <input type="text" id="inpUser" placeholder="Ник (например @debokiy)" required minlength="3" />
-        <input type="password" id="inpPass" placeholder="Пароль" required minlength="6" />
-        <button type="submit" class="btn-main">Войти / Создать профиль</button>
+      <form onsubmit="sendFriendRequest(event)" class="pass-change-row" style="grid-template-columns:1fr auto;margin-bottom:10px;">
+        <input type="text" id="friendSearchInp" placeholder="Ник друга (например @ivan)" required />
+        <button type="submit" class="btn-main">Добавить</button>
       </form>
+      <p class="dim-txt" style="margin-bottom:8px;"><b>Обычный друг</b> — виден только в рейтинге. <b>Доверенный</b> — видит твою метку и открытую карту поверх своей.</p>
+
+      <div id="pendingRequestsWrap" style="display:none;">
+        <h4 class="sec-subtitle">Входящие заявки</h4>
+        <div id="pendingRequestsList" class="visited-list"></div>
+      </div>
+
+      <h4 class="sec-subtitle">Мои друзья</h4>
+      <div id="friendsList" class="visited-list"></div>
     </div>
   </div>
 
-  <!-- Модалка Профиля, Энергосбережения, Пароля и Лидерборда -->
+  <!-- Модалка Профиля, Меню, Настроек, Политики и Удаления акка -->
   <div class="modal-bg" id="profileModal">
     <div class="modal-box">
       <div class="modal-head">
-        <h3>🧭 Паспорт Разведчика</h3>
+        <h3>🧭 Профиль и Настройки</h3>
         <button onclick="closeModal('profileModal')">✕</button>
       </div>
 
       <div class="profile-summary">
         <div style="display:flex;justify-content:space-between;align-items:center;">
           <b id="profName">Гость</b>
-          <span class="dim-txt" id="profCityBadge">Локация...</span>
+          <span class="dim-txt" id="profCityBadge">Определение...</span>
         </div>
         <div class="prof-metrics mono">
           <span>Город: <b id="profCityPct">0.000%</b></span>
@@ -168,52 +194,61 @@
         </div>
       </div>
 
-      <h4 class="sec-subtitle">Режим энергосбережения</h4>
+      <div class="quick-menu-grid">
+        <button class="btn-sec" onclick="closeModal('profileModal');openInventory()">🎒 Рюкзак и Стили</button>
+        <button class="btn-sec" onclick="closeModal('profileModal');openLeaderboard()">🏆 Таблица Лидеров</button>
+        <button class="btn-sec" onclick="centerOnPlayer();closeModal('profileModal')">◎ Центр на мне</button>
+        <button class="btn-sec" onclick="exportBackupJson()">💾 Бэкап JSON</button>
+      </div>
+
+      <h4 class="sec-subtitle">Энергосбережение</h4>
       <select id="batteryModeSelect" class="full-select" onchange="changeBatteryMode(this.value)">
-        <option value="normal">⚡ Обычный (отрисовка в реальном времени)</option>
-        <option value="saver">🔋 Энергосбережение (в фоне пишет путь, рисует при входе)</option>
-        <option value="ultra">🪫 Ультра-сбережение (GPS только по кнопке «Начать прогулку»)</option>
+        <option value="normal">⚡ Обычный (реальное время)</option>
+        <option value="saver">🔋 Энергосбережение (в фоне путь, рисует при входе)</option>
+        <option value="ultra">🪫 Ультра-сбережение (GPS только по кнопке)</option>
       </select>
 
       <h4 class="sec-subtitle">Режим лидерборда</h4>
       <select id="lbModeSelect" class="full-select" onchange="changeLeaderboardMode(Number(this.value))">
-        <option value="0">0 — Выключен (полная приватность)</option>
-        <option value="1">1 — Включён: вкладка Уровень и XP</option>
-        <option value="2">2 — Включён: вкладка % зачистки города</option>
-        <option value="3">3 — Включён: вкладка % зачистки района</option>
+        <option value="0">0 — Выключен (приватный режим)</option>
+        <option value="1">1 — Включён: Уровень и XP</option>
+        <option value="2">2 — Включён: % Города</option>
+        <option value="3">3 — Включён: % Района</option>
+        <option value="4">4 — Включён: Среди друзей</option>
       </select>
 
       <h4 class="sec-subtitle">Посещённые районы (<span id="visitedCount">0</span>)</h4>
       <div class="visited-list" id="visitedDistrictsList"></div>
 
-      <!-- Смена пароля внутри аккаунта -->
       <div id="changePassSection" style="display:none; margin-top:12px;">
-        <h4 class="sec-subtitle">Смена пароля</h4>
+        <h4 class="sec-subtitle">Безопасность аккаунта</h4>
         <form onsubmit="handleChangePassword(event)" class="pass-change-row">
           <input type="password" id="oldPassInp" placeholder="Старый пароль" required />
-          <input type="password" id="newPassInp" placeholder="Новый пароль (от 6 симв.)" required minlength="6" />
-          <button type="submit" class="btn-sec">Обновить</button>
+          <input type="password" id="newPassInp" placeholder="Новый пароль" required minlength="6" />
+          <button type="submit" class="btn-sec">Сменить</button>
         </form>
+        <button class="btn-danger-sm" style="width:100%;margin-top:8px;" onclick="deleteAccountForever()">🗑️ Удалить аккаунт навсегда</button>
       </div>
 
       <div style="display:flex;gap:8px;margin-top:12px;">
-        <button class="btn-sec" style="flex:1;" onclick="clearCurrentTrail()">🧹 Сбросить след</button>
+        <button class="btn-sec" style="flex:1;" onclick="openPolicyModal(false)">📜 Правила и Политика</button>
         <button class="btn-sec" id="logoutBtn" style="color:#f87171;" onclick="logoutProfile()">Выйти</button>
       </div>
     </div>
   </div>
 
-  <!-- Модалка Лидерборда с выбором города -->
+  <!-- Модалка Лидерборда (включая вкладку Друзья) -->
   <div class="modal-bg" id="lbModal">
     <div class="modal-box">
       <div class="modal-head">
         <h3>🏆 Таблица Лидеров</h3>
         <button onclick="closeModal('lbModal')">✕</button>
       </div>
-      <div class="lb-tabs">
-        <button class="lb-tab" id="lbTab1" onclick="switchLbTab(1)">Уровень / XP</button>
-        <button class="lb-tab" id="lbTab2" onclick="switchLbTab(2)">% Города</button>
-        <button class="lb-tab" id="lbTab3" onclick="switchLbTab(3)">% Района</button>
+      <div class="lb-tabs" style="grid-template-columns:repeat(4,1fr);">
+        <button class="lb-tab" id="lbTab1" onclick="switchLbTab(1)">LVL/XP</button>
+        <button class="lb-tab" id="lbTab2" onclick="switchLbTab(2)">Город</button>
+        <button class="lb-tab" id="lbTab3" onclick="switchLbTab(3)">Район</button>
+        <button class="lb-tab" id="lbTab4" onclick="switchLbTab(4)">Друзья</button>
       </div>
       <div id="lbCityFilterWrap" style="display:none; margin-bottom:9px;">
         <select id="lbCitySelect" class="full-select" onchange="renderCityLeaderboard(this.value)"></select>
@@ -222,11 +257,11 @@
     </div>
   </div>
 
-  <!-- Модалка создания заметки -->
+  <!-- Модалка Заметки (Публичная / Приватная) -->
   <div class="modal-bg" id="noteModal">
     <div class="modal-box">
       <div class="modal-head">
-        <h3>📍 Новая метка на карте</h3>
+        <h3>📍 Новая заметка</h3>
         <button onclick="closeModal('noteModal')">✕</button>
       </div>
       <form onsubmit="submitMapNote(event)" class="modal-form">
@@ -238,7 +273,11 @@
           <button type="button" class="n-icon-btn" data-icon="💎" onclick="pickNoteIcon(this)">💎</button>
         </div>
         <input type="text" id="noteTextInp" placeholder="Например: Срез через двор" maxlength="70" required />
-        <button type="submit" class="btn-main">Поставить заметку</button>
+        <label class="switch-row" style="font-size:12px;">
+          <input type="checkbox" id="notePrivateChk" />
+          <span>🔒 Приватная заметка (видна только мне)</span>
+        </label>
+        <button type="submit" class="btn-main">Сохранить заметку</button>
       </form>
     </div>
   </div>
@@ -264,16 +303,46 @@
           <div class="inv-sub">Спасает серию при пропуске дня</div>
         </div>
       </div>
-
-      <h4 class="sec-subtitle">Осколки стилей (3 осколка = открыть стиль)</h4>
+      <h4 class="sec-subtitle">Осколки стилей (3/3)</h4>
       <div class="shards-row" id="shardsRow"></div>
-
-      <h4 class="sec-subtitle">Выбор стиля карты и периметра</h4>
+      <h4 class="sec-subtitle">Стили карты</h4>
       <div class="styles-list" id="stylesList"></div>
     </div>
   </div>
 
-  <!-- Попап открытия сундука -->
+  <!-- Модалка входа -->
+  <div class="modal-bg" id="authModal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>Вход в ScoutMap</h3>
+        <button onclick="closeModal('authModal')">✕</button>
+      </div>
+      <p class="modal-desc">Никнейм проверяется правилами сообщества (без оскорблений и мата). Пароль хешируется SHA-256.</p>
+      <form onsubmit="handleAuth(event)" class="modal-form">
+        <input type="text" id="inpUser" placeholder="Ник (3–18 символов)" required minlength="3" maxlength="18" />
+        <input type="password" id="inpPass" placeholder="Пароль (от 6 символов)" required minlength="6" />
+        <button type="submit" class="btn-main">Войти / Создать профиль</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Модалка Правил и Политики конфиденциальности (версионируемая) -->
+  <div class="modal-bg" id="policyModal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>📜 Правила и Политика <span class="admin-tag" id="policyVerTag">v1.0</span></h3>
+        <button id="policyCloseBtn" onclick="closeModal('policyModal')">✕</button>
+      </div>
+      <div class="policy-text">
+        <p><b>1. Правила никнеймов и контента:</b> запрещены нецензурная лексика, оскорбления, разжигание ненависти и выдача себя за администрацию. Нарушение ведёт к блокировке аккаунта.</p>
+        <p><b>2. Конфиденциальность геопозиции:</b> ваши координаты используются для расчёта зачистки территории и навигации. Передача живой геопозиции и карты другим игрокам отключена по умолчанию и включается только вручную для выбранных «Доверенных друзей».</p>
+        <p><b>3. Честная игра:</b> поездки на транспорте выше 22 км/ч автоматически отфильтровываются буфером проверки.</p>
+      </div>
+      <button class="btn-main" style="width:100%;margin-top:12px;" onclick="acceptCurrentPolicy()">Принимаю условия</button>
+    </div>
+  </div>
+
+  <!-- Попап сундука -->
   <div class="modal-bg" id="lootModal">
     <div class="modal-box loot-box">
       <div class="loot-badge" id="lootRarityBadge">СУНДУК</div>
@@ -283,7 +352,7 @@
         <div class="roulette-track" id="rouletteTrack"></div>
       </div>
       <div id="lootItemsList" class="loot-items" style="display:none;"></div>
-      <button class="btn-main" id="lootClaimBtn" style="width:100%;margin-top:14px;display:none;" onclick="closeModal('lootModal')">Забрать награду</button>
+      <button class="btn-main" id="lootClaimBtn" style="width:100%;margin-top:14px;display:none;" onclick="closeModal('lootModal')">Забрать</button>
     </div>
   </div>
 
