@@ -20,7 +20,7 @@
       <span class="dot-live"></span>
       <div>
         <div class="app-title">SCOUTMAP <span id="adminBadge" class="admin-tag" style="display:none;">ADMIN</span></div>
-        <div class="app-sub" id="gpsStatus">Поиск GPS...</div>
+        <div class="app-sub" id="gpsStatus">Авто-трекинг...</div>
       </div>
     </div>
 
@@ -82,11 +82,21 @@
     </div>
   </section>
 
-  <!-- Нижний HUD -->
+  <!-- Нижний HUD (всегда активный авто-трекинг + цель дня) -->
   <footer class="hud-bottom">
+    <div class="daily-goal-box">
+      <div class="daily-goal-top">
+        <span id="dailyGoalLabel">Цель дня: 0.00 / 3.00 км или 0 / 12 секторов</span>
+        <span id="dailyGoalStatus" class="daily-badge">В процессе</span>
+      </div>
+      <div class="daily-bar-bg">
+        <div class="daily-bar-fill" id="dailyBarFill" style="width: 0%"></div>
+      </div>
+    </div>
+
     <div class="stats-row">
       <div class="stat-box">
-        <span class="stat-lbl">ДИСТАНЦИЯ</span>
+        <span class="stat-lbl">ВСЕГО ПРОЙДЕНО</span>
         <span class="stat-val mono" id="statDist">0.00 км</span>
       </div>
       <div class="stat-box">
@@ -99,10 +109,10 @@
       </div>
     </div>
 
-    <div class="controls-row">
-      <button class="btn-main" id="walkToggleBtn" onclick="toggleWalk()">▶ Начать прогулку</button>
-      <button class="btn-sec" onclick="scanOsmBuildings(true)" title="Обновить здания OSM">🏢</button>
-      <button class="btn-sec" onclick="openHistory()">История</button>
+    <div class="controls-row-compact">
+      <button class="btn-sec" onclick="scanOsmBuildings(true)">🏢 Обновить здания</button>
+      <button class="btn-sec" onclick="clearCurrentTrail()">🧹 Сброс следа</button>
+      <button class="btn-main" onclick="syncCloudProfileOnly(true)">☁️ Сохранить</button>
     </div>
   </footer>
 
@@ -113,7 +123,7 @@
         <h3>Профиль ScoutMap</h3>
         <button onclick="closeModal('authModal')">✕</button>
       </div>
-      <p class="modal-desc">Синхронизация тумана, захваченных зданий, сундуков и стилей с Supabase.</p>
+      <p class="modal-desc">Автоматическая синхронизация тумана, зданий, сундуков и стилей с Supabase.</p>
       <form onsubmit="handleAuth(event)" class="modal-form">
         <input type="text" id="inpUser" placeholder="Ник (например @debokiy)" required minlength="3" />
         <input type="password" id="inpPass" placeholder="Пароль" required minlength="4" />
@@ -130,11 +140,11 @@
         <button onclick="closeModal('invModal')">✕</button>
       </div>
       <div class="inv-grid">
-        <div class="inv-card">
-          <div class="inv-icon">📡</div>
-          <div class="inv-title">Осколки Мифик-Радара</div>
-          <div class="inv-val mono"><span id="invMythicShards">0</span> / 3</div>
-          <div class="inv-sub" id="invRadarBonus">3 шт. = радиус ×1.5 навсегда</div>
+        <div class="inv-card" id="mythicSecretCard">
+          <div class="inv-icon" id="invMythicIcon">❓</div>
+          <div class="inv-title" id="invMythicTitle">Секретный слот</div>
+          <div class="inv-val mono" id="invMythicVal">???</div>
+          <div class="inv-sub" id="invRadarBonus">Скрыто до первой находки</div>
         </div>
         <div class="inv-card">
           <div class="inv-icon">🧊</div>
@@ -152,20 +162,9 @@
     </div>
   </div>
 
-  <!-- Модалка истории прогулок -->
-  <div class="modal-bg" id="historyModal">
-    <div class="modal-box">
-      <div class="modal-head">
-        <h3>История прогулок</h3>
-        <button onclick="closeModal('historyModal')">✕</button>
-      </div>
-      <div id="historyList" class="history-list"></div>
-    </div>
-  </div>
-
   <!-- Попап открытия сундука -->
   <div class="modal-bg" id="lootModal">
-    <div class="modal-box loot-box" id="lootBoxCard">
+    <div class="modal-box loot-box">
       <div class="loot-badge" id="lootRarityBadge">СУНДУК</div>
       <div class="loot-chest-anim">📦✨</div>
       <h3 id="lootTitle">Сундук открыт!</h3>
