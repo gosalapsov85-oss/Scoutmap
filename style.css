@@ -33,6 +33,11 @@ body, html {
   background: #0b0e14;
 }
 
+/* Тёмный фильтр для бесплатных тайлов OpenStreetMap */
+#map .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%) saturate(45%);
+}
+
 /* Слой тумана войны поверх карты, пропускает клики на карту */
 #fogCanvas {
   position: fixed;
@@ -373,9 +378,9 @@ body, html {
   font-weight: 700;
   z-index: 50;
   display: none;
+  text-align: center;
 }
 
-/* Пульсирующий маркер игрока */
 .player-beacon {
   width: 18px;
   height: 18px;
