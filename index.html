@@ -21,7 +21,7 @@
           <span class="badge-pro hidden" id="hud-pro-badge">PRO</span>
           <span class="badge-adm hidden" id="hud-adm-badge">ADM</span>
         </div>
-        <div class="brand-sub" id="hud-district-sub">Определение района...</div>
+        <div class="brand-sub" id="hud-district-sub">Определение локации...</div>
       </div>
     </div>
 
@@ -39,7 +39,7 @@
   <!-- ПЛАШКА ТЕКУЩЕГО РАЙОНА -->
   <div class="district-banner" id="district-banner">
     <span class="pin-icon">📍</span>
-    <span id="district-banner-text">Район: 0.00%</span>
+    <span id="district-banner-text">Определение района...</span>
   </div>
 
   <!-- ПАНЕЛЬ НАВИГАЦИИ ПО МАРШРУТУ -->
@@ -102,6 +102,40 @@
       <span>📌 Личные заметки</span>
       <input type="checkbox" id="toggle-notes" checked />
     </label>
+  </div>
+
+  <!-- МОДАЛЬНОЕ ОКНО: ИНФОРМАЦИЯ О СУНДУКЕ ПО КЛИКУ -->
+  <div class="modal-backdrop hidden" id="modal-chest-info">
+    <div class="modal-card chest-modal-card">
+      <div class="modal-header">
+        <div class="modal-title-group">
+          <div id="chest-modal-icon" class="chest-modal-badge"></div>
+          <div>
+            <h2 id="chest-modal-title">Обычный сундук</h2>
+            <div class="small-desc muted-text" id="chest-modal-chance">Шанс спавна: 60.5%</div>
+          </div>
+        </div>
+        <button class="close-x" data-close="modal-chest-info">✕</button>
+      </div>
+
+      <div class="card-section">
+        <div class="row-between">
+          <span class="muted-text">Расстояние до вас:</span>
+          <strong id="chest-modal-dist">— м</strong>
+        </div>
+        <div class="row-between">
+          <span class="muted-text">Награда внутри:</span>
+          <strong id="chest-modal-reward">+150 XP / осколок стиля</strong>
+        </div>
+        <div class="small-desc muted-text">
+          Подойдите ближе 28 метров, чтобы автоматически открыть сундук.
+        </div>
+      </div>
+
+      <button class="btn-primary-sm" id="btn-chest-route" style="padding: 12px; font-size: 13px;">
+        🧭 Проложить маршрут к сундуку
+      </button>
+    </div>
   </div>
 
   <!-- МОДАЛЬНОЕ ОКНО: ПРОФИЛЬ РАЗВЕДЧИКА -->
@@ -362,7 +396,7 @@
       </div>
       <div class="card-section">
         <p class="small-desc">Введите адрес или нажмите на любую точку на карте, чтобы построить маршрут с вибро-подсказками на поворотах.</p>
-        <input type="text" id="nav-search-input" placeholder="Например: Парк Лианозово или адрес" />
+        <input type="text" id="nav-search-input" placeholder="Например: улица, парк или номер дома" />
         <div class="auth-buttons" style="margin-top: 8px;">
           <button class="btn-primary-sm" id="btn-nav-search">Построить маршрут</button>
           <button class="btn-secondary-sm" id="btn-nav-nearest-chest">🧭 К ближайшему сундуку</button>
