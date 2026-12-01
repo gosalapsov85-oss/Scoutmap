@@ -3,54 +3,61 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
-  <title>Unfog — Разведай мир</title>
+  <title>ScoutMap — Разведка местности</title>
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700;800&family=JetBrains+Mono:wght@600;800&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="./style.css" />
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
-<body>
+<body class="theme-default">
   <div id="map"></div>
   <canvas id="fogCanvas"></canvas>
 
-  <!-- Верхняя панель статуса -->
+  <!-- Верхний HUD -->
   <header class="hud-top">
     <div class="brand-pill">
       <span class="dot-live"></span>
       <div>
-        <div class="app-title">UNFOG <span id="adminBadge" class="admin-tag" style="display:none;">ADMIN</span></div>
+        <div class="app-title">SCOUTMAP <span id="adminBadge" class="admin-tag" style="display:none;">ADMIN</span></div>
         <div class="app-sub" id="gpsStatus">Поиск GPS...</div>
       </div>
     </div>
 
     <div class="hud-actions">
-      <button class="icon-btn" id="adminToggleBtn" style="display:none;" onclick="toggleAdminPanel()" title="Панель админа">🛠️</button>
+      <div class="streak-pill" title="Серия дней и заморозки">
+        <span>🔥 <b id="streakCount">1</b></span>
+        <span class="freeze-chip">🧊 <b id="freezeCount">0</b></span>
+      </div>
+      <button class="icon-btn" id="adminToggleBtn" style="display:none;" onclick="toggleAdminPanel()" title="Админ-панель">🛠️</button>
+      <button class="icon-btn" onclick="openInventory()" title="Рюкзак и Стили">🎒</button>
       <button class="icon-btn" onclick="centerOnPlayer()" title="Моё местоположение">◎</button>
       <button class="user-btn" id="authBtn" onclick="openModal('authModal')">Войти</button>
     </div>
   </header>
 
-  <!-- Плавающая панель админа @debokiy (Симулятор передвижения) -->
+  <!-- Полоска активных баффов -->
+  <div class="buffs-bar" id="buffsBar"></div>
+
+  <!-- Админ-симулятор @debokiy -->
   <section class="admin-drawer" id="adminDrawer">
     <div class="admin-head">
-      <span>🛠️ Симулятор GPS (@debokiy)</span>
+      <span>🛠️ Симулятор (@debokiy)</span>
       <button onclick="toggleAdminPanel()">✕</button>
     </div>
     <div class="admin-controls">
       <label class="switch-row">
         <input type="checkbox" id="simModeCheck" onchange="toggleSimMode(this.checked)" />
-        <span>Включить режим симуляции (отключить реальный GPS)</span>
+        <span>Симуляция GPS (отключить реальный)</span>
       </label>
       <label class="switch-row">
         <input type="checkbox" id="tapTeleportCheck" />
-        <span>Телепорт по тапу на любую точку карты</span>
+        <span>Телепорт по тапу на карту</span>
       </label>
       <div class="speed-row">
         <span>Шаг: <b id="simStepLabel">25 м</b></span>
         <input type="range" min="10" max="150" value="25" oninput="simStepMeters=Number(this.value);document.getElementById('simStepLabel').textContent=this.value+' м'" />
       </div>
-      <!-- Крестовина ходьбы -->
       <div class="dpad">
         <div></div>
         <button onclick="moveSimulated(1, 0)">▲ С</button>
@@ -62,10 +69,20 @@
         <button onclick="moveSimulated(-1, 0)">▼ Ю</button>
         <div></div>
       </div>
+      <div class="admin-spawn-row">
+        <select id="adminChestRarity">
+          <option value="common">Обычный сундук</option>
+          <option value="rare">Редкий сундук</option>
+          <option value="epic">Эпический сундук</option>
+          <option value="legendary">Легендарный сундук</option>
+          <option value="mythic">Мифический сундук</option>
+        </select>
+        <button onclick="adminSpawnChestNear()">+ Сундук рядом</button>
+      </div>
     </div>
   </section>
 
-  <!-- Нижняя карточка статистики и старта прогулки -->
+  <!-- Нижний HUD -->
   <footer class="hud-bottom">
     <div class="stats-row">
       <div class="stat-box">
@@ -73,8 +90,8 @@
         <span class="stat-val mono" id="statDist">0.00 км</span>
       </div>
       <div class="stat-box">
-        <span class="stat-lbl">ОТКРЫТО ЗОН</span>
-        <span class="stat-val mono" id="statCells">0</span>
+        <span class="stat-lbl">ЗДАНИЯ / СЕКТОРА</span>
+        <span class="stat-val mono" id="statObjects">0 / 0</span>
       </div>
       <div class="stat-box">
         <span class="stat-lbl">УРОВЕНЬ</span>
@@ -84,6 +101,7 @@
 
     <div class="controls-row">
       <button class="btn-main" id="walkToggleBtn" onclick="toggleWalk()">▶ Начать прогулку</button>
+      <button class="btn-sec" onclick="scanOsmBuildings(true)" title="Обновить здания OSM">🏢</button>
       <button class="btn-sec" onclick="openHistory()">История</button>
     </div>
   </footer>
@@ -92,10 +110,10 @@
   <div class="modal-bg" id="authModal">
     <div class="modal-box">
       <div class="modal-head">
-        <h3>Облачный профиль Unfog</h3>
+        <h3>Профиль ScoutMap</h3>
         <button onclick="closeModal('authModal')">✕</button>
       </div>
-      <p class="modal-desc">Твои открытые зоны тумана и маршруты сохраняются в Supabase.</p>
+      <p class="modal-desc">Синхронизация тумана, захваченных зданий, сундуков и стилей с Supabase.</p>
       <form onsubmit="handleAuth(event)" class="modal-form">
         <input type="text" id="inpUser" placeholder="Ник (например @debokiy)" required minlength="3" />
         <input type="password" id="inpPass" placeholder="Пароль" required minlength="4" />
@@ -104,14 +122,55 @@
     </div>
   </div>
 
-  <!-- Модалка истории маршрутов -->
+  <!-- Модалка Инвентаря и Стилей -->
+  <div class="modal-bg" id="invModal">
+    <div class="modal-box">
+      <div class="modal-head">
+        <h3>🎒 Рюкзак и Стили</h3>
+        <button onclick="closeModal('invModal')">✕</button>
+      </div>
+      <div class="inv-grid">
+        <div class="inv-card">
+          <div class="inv-icon">📡</div>
+          <div class="inv-title">Осколки Мифик-Радара</div>
+          <div class="inv-val mono"><span id="invMythicShards">0</span> / 3</div>
+          <div class="inv-sub" id="invRadarBonus">3 шт. = радиус ×1.5 навсегда</div>
+        </div>
+        <div class="inv-card">
+          <div class="inv-icon">🧊</div>
+          <div class="inv-title">Заморозка стрика</div>
+          <div class="inv-val mono"><span id="invFreezes">0</span> шт.</div>
+          <div class="inv-sub">Спасает серию при пропуске дня</div>
+        </div>
+      </div>
+
+      <h4 class="sec-subtitle">Осколки стилей (3 осколка = открыть стиль)</h4>
+      <div class="shards-row" id="shardsRow"></div>
+
+      <h4 class="sec-subtitle">Выбор стиля карты и маршрута</h4>
+      <div class="styles-list" id="stylesList"></div>
+    </div>
+  </div>
+
+  <!-- Модалка истории прогулок -->
   <div class="modal-bg" id="historyModal">
     <div class="modal-box">
       <div class="modal-head">
-        <h3>Сохранённые прогулки</h3>
+        <h3>История прогулок</h3>
         <button onclick="closeModal('historyModal')">✕</button>
       </div>
       <div id="historyList" class="history-list"></div>
+    </div>
+  </div>
+
+  <!-- Попап открытия сундука -->
+  <div class="modal-bg" id="lootModal">
+    <div class="modal-box loot-box" id="lootBoxCard">
+      <div class="loot-badge" id="lootRarityBadge">СУНДУК</div>
+      <div class="loot-chest-anim">📦✨</div>
+      <h3 id="lootTitle">Сундук открыт!</h3>
+      <div id="lootItemsList" class="loot-items"></div>
+      <button class="btn-main" style="width:100%;margin-top:12px;" onclick="closeModal('lootModal')">Забрать награду</button>
     </div>
   </div>
 
