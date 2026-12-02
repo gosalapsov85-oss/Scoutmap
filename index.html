@@ -10,7 +10,7 @@
 <body>
   <div id="map"></div>
 
-  <!-- ВЕРХНИЙ HUD (ЧИСТЫЙ, БЕЗ СТРИКА И БЕЗ ВЫЛЕЗАНИЯ ADM) -->
+  <!-- ВЕРХНИЙ HUD -->
   <header class="hud-top">
     <div class="brand-pill">
       <span class="gps-dot" id="gps-status-dot" title="Статус GPS"></span>
@@ -28,8 +28,8 @@
     <div class="hud-actions">
       <button class="icon-btn pro-glow-btn" id="btn-open-pro" title="ScoutMap Pro">👑</button>
       <button class="icon-btn hidden" id="btn-open-admin" title="Админ-панель">🛠️</button>
-      <button class="icon-btn" id="btn-open-layers" title="Слои карты">👁️</button>
-      <button class="icon-btn" id="btn-open-friends" title="Друзья и рейтинг">👥</button>
+      <button class="icon-btn" id="btn-open-layers" title="Слои и настройки">👁️</button>
+      <button class="icon-btn" id="btn-open-friends" title="Топ и друзья">🏆</button>
       <button class="profile-pill" id="btn-open-profile">
         <span id="hud-username">Гость</span>
       </button>
@@ -51,7 +51,7 @@
     <button class="btn-danger-sm" id="btn-stop-nav">✕</button>
   </div>
 
-  <!-- НИЖНИЙ HUD (РАЗГРУЖЕННЫЙ: БЕЗ ДНЕВНОЙ ПОЛОСКИ ПРОГРЕССА) -->
+  <!-- НИЖНИЙ HUD -->
   <footer class="hud-bottom">
     <div class="stats-grid">
       <div class="stat-card">
@@ -76,19 +76,24 @@
     </div>
   </footer>
 
-  <!-- МЕНЮ СЛОЁВ (С ТУМБЛЕРОМ СКРЫТИЯ СУНДУКОВ) -->
+  <!-- МЕНЮ СЛОЁВ, ФИЛЬТРА СУНДУКОВ И ЭКОНОМИИ ЭНЕРГИИ -->
   <div class="popover-panel hidden" id="layers-popover">
     <div class="popover-header">
-      <span>Слои карты</span>
+      <span>Слои и режим</span>
       <button class="close-x" data-close="layers-popover">✕</button>
     </div>
     <label class="toggle-row">
-      <span>🌫️ Туман войны</span>
-      <input type="checkbox" id="toggle-fog" checked />
+      <span>🔋 Экономия энергии</span>
+      <input type="checkbox" id="toggle-power-save" />
     </label>
     <label class="toggle-row">
-      <span class="row-inline"><span class="mini-chest-icon"></span> Сундуки на карте</span>
-      <input type="checkbox" id="toggle-chests" checked />
+      <span>🕵️ Анонимность (скрыть)</span>
+      <input type="checkbox" id="toggle-anonymous-layer" />
+    </label>
+    <hr class="popover-divider" />
+    <label class="toggle-row">
+      <span>🌫️ Туман войны</span>
+      <input type="checkbox" id="toggle-fog" checked />
     </label>
     <label class="toggle-row">
       <span>👣 След маршрута</span>
@@ -102,6 +107,33 @@
       <span>📌 Личные заметки</span>
       <input type="checkbox" id="toggle-notes" checked />
     </label>
+    <hr class="popover-divider" />
+    <label class="toggle-row">
+      <span class="row-inline"><span class="mini-chest-icon"></span> <strong>Все сундуки</strong></span>
+      <input type="checkbox" id="toggle-chests" checked />
+    </label>
+    <div class="chest-subfilters" id="chest-subfilters">
+      <label class="toggle-row sub-row">
+        <span><i class="dot-rarity common"></i> Обычные</span>
+        <input type="checkbox" id="toggle-chest-common" checked />
+      </label>
+      <label class="toggle-row sub-row">
+        <span><i class="dot-rarity rare"></i> Редкие</span>
+        <input type="checkbox" id="toggle-chest-rare" checked />
+      </label>
+      <label class="toggle-row sub-row">
+        <span><i class="dot-rarity epic"></i> Эпические</span>
+        <input type="checkbox" id="toggle-chest-epic" checked />
+      </label>
+      <label class="toggle-row sub-row">
+        <span><i class="dot-rarity legendary"></i> Легендарные</span>
+        <input type="checkbox" id="toggle-chest-legendary" checked />
+      </label>
+      <label class="toggle-row sub-row">
+        <span><i class="dot-rarity mythic"></i> Мифические</span>
+        <input type="checkbox" id="toggle-chest-mythic" checked />
+      </label>
+    </div>
   </div>
 
   <!-- МОДАЛЬНОЕ ОКНО: ИНФОРМАЦИЯ О СУНДУКЕ ПО КЛИКУ -->
@@ -112,7 +144,7 @@
           <div id="chest-modal-icon" class="chest-modal-badge"></div>
           <div>
             <h2 id="chest-modal-title">Обычный сундук</h2>
-            <div class="small-desc muted-text" id="chest-modal-chance">Шанс спавна: 60.5%</div>
+            <div class="small-desc muted-text" id="chest-modal-chance">Шанс появления: 90%</div>
           </div>
         </div>
         <button class="close-x" data-close="modal-chest-info">✕</button>
@@ -138,7 +170,7 @@
     </div>
   </div>
 
-  <!-- МОДАЛЬНОЕ ОКНО: ПРОФИЛЬ РАЗВЕДЧИКА -->
+  <!-- МОДАЛЬНОЕ ОКНО: ПРОФИЛЬ РАЗВЕДЧИКА (АККУРАТНЫЙ, НИЧЕГО НЕ СХЛОПЫВАЕТСЯ) -->
   <div class="modal-backdrop hidden" id="modal-profile">
     <div class="modal-card">
       <div class="modal-header">
@@ -150,7 +182,7 @@
       </div>
 
       <!-- Блок авторизации / смены аккаунта -->
-      <div class="auth-box" id="auth-box">
+      <div class="card-section">
         <div class="auth-row">
           <input type="text" id="auth-username" placeholder="Никнейм" />
           <input type="password" id="auth-password" placeholder="Пароль" />
@@ -161,7 +193,7 @@
         </div>
       </div>
 
-      <!-- Прогресс уровня (прогрессивная шкала от 2500 XP) -->
+      <!-- Прогресс уровня -->
       <div class="card-section">
         <div class="row-between">
           <strong id="profile-lvl-title">Уровень 1</strong>
@@ -172,7 +204,27 @@
         </div>
       </div>
 
-      <!-- ИНТЕРАКТИВНЫЙ БЛОК СТРИКА И ЗАМОРОЗОК -->
+      <!-- Приватность (Анонимность) и Экономия энергии -->
+      <div class="card-section">
+        <strong>Настройки сессии</strong>
+        <label class="toggle-row">
+          <div>
+            <div>🕵️ Режим анонимности</div>
+            <div class="small-desc muted-text">Скрыть геопозицию от друзей и ник из общего топа</div>
+          </div>
+          <input type="checkbox" id="profile-anonymous-toggle" />
+        </label>
+        <hr class="popover-divider" />
+        <label class="toggle-row">
+          <div>
+            <div>🔋 Экономия энергии</div>
+            <div class="small-desc muted-text">Реже опрашивать GPS и упростить отрисовку тумана</div>
+          </div>
+          <input type="checkbox" id="profile-powersave-toggle" />
+        </label>
+      </div>
+
+      <!-- Интерактивный блок стрика и заморозок -->
       <div class="card-section streak-card" id="profile-streak-toggle" role="button" tabindex="0">
         <div class="row-between">
           <div class="streak-main">
@@ -193,7 +245,7 @@
           <div class="progress-track">
             <div class="progress-fill" id="streak-today-bar" style="width: 0%"></div>
           </div>
-          <div class="small-desc muted-text" id="freeze-limit-hint">
+          <div class="small-desc muted-text">
             Лимит заморозок: 2 (с ScoutMap Pro — 3).
           </div>
           <button class="btn-pro-action hidden" id="btn-pro-restore-streak">
@@ -202,7 +254,7 @@
         </div>
       </div>
 
-      <!-- Статус подписки Pro и закрытый канал -->
+      <!-- Статус подписки Pro -->
       <div class="card-section pro-status-card">
         <div class="row-between">
           <div>
@@ -240,7 +292,7 @@
         </div>
       </div>
 
-      <!-- Опасная зона: полный сброс территории -->
+      <!-- Сброс территории -->
       <div class="card-section danger-zone">
         <div class="row-between">
           <div>
@@ -253,7 +305,7 @@
     </div>
   </div>
 
-  <!-- МОДАЛЬНОЕ ОКНО: КРАСИВОЕ МЕНЮ ПОКУПКИ SCOUTMAP PRO + ДОСКА ПОЧЁТА -->
+  <!-- МОДАЛЬНОЕ ОКНО: SCOUTMAP PRO + ДОСКА ПОЧЁТА -->
   <div class="modal-backdrop hidden" id="modal-pro">
     <div class="modal-card pro-modal-card">
       <div class="pro-hero">
@@ -266,7 +318,7 @@
         </div>
       </div>
 
-      <!-- Таблица сравнения Обычный vs Pro -->
+      <!-- Таблица сравнения Обычный vs Pro (не схлопывается!) -->
       <div class="pro-compare-table">
         <div class="compare-row compare-head">
           <span>Возможность</span>
@@ -335,7 +387,6 @@
         Оформить «3 месяца — 130 ₽» в Telegram (@debokiyy)
       </a>
 
-      <!-- Условия возврата (неброский мелкий текст) -->
       <p class="pro-terms-fine">
         Ручной возврат средств по запросу возможен в течение 7 дней с момента оформления подписки (возвращается 90% стоимости). В случае прекращения работы сервиса возврат составляет 30% от стоимости оплаченного тарифа; для тарифа «Навсегда» возврат 30% при закрытии сервиса возможен только в течение 2 лет с момента покупки.
       </p>
@@ -352,7 +403,7 @@
     </div>
   </div>
 
-  <!-- МОДАЛЬНОЕ ОКНО: АДМИН-ПАНЕЛЬ (ВЫДАЧА PRO + КОМПЕНСАЦИЯ ДНЕЙ) -->
+  <!-- МОДАЛЬНОЕ ОКНО: АДМИН-ПАНЕЛЬ -->
   <div class="modal-backdrop hidden" id="modal-admin">
     <div class="modal-card">
       <div class="modal-header">
@@ -405,14 +456,19 @@
     </div>
   </div>
 
-  <!-- МОДАЛЬНОЕ ОКНО: ДРУЗЬЯ -->
+  <!-- МОДАЛЬНОЕ ОКНО: ТОП РАЗВЕДЧИКОВ И ДРУЗЬЯ -->
   <div class="modal-backdrop hidden" id="modal-friends">
     <div class="modal-card">
       <div class="modal-header">
-        <h2>👥 Разведчики и топ</h2>
+        <h2>🏆 Топ разведчиков</h2>
         <button class="close-x" data-close="modal-friends">✕</button>
       </div>
+
       <div class="card-section">
+        <div class="row-between">
+          <strong>Рейтинг по пройденным км</strong>
+          <button class="btn-secondary-sm" id="btn-refresh-top" style="flex:0 0 auto;">↻ Обновить</button>
+        </div>
         <div id="leaderboard-list" class="honor-list">
           <div class="muted-text small-desc">Загрузка таблицы лидеров...</div>
         </div>
