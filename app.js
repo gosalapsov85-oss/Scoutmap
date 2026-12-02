@@ -5,7 +5,7 @@
 // 1. ПОДКЛЮЧЕНИЕ SUPABASE
 const SUPABASE_URL = "https://ykkupfmvyvpofjlfbayq.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_72Kf3Dmwt_3Ccjb0JK2UBg_GvgzRUSZ";
-const PRO_PRIVATE_CHANNEL_URL = "https://t.me/debokiyy"; // Закрытый канал Pro с опросами
+const PRO_PRIVATE_CHANNEL_URL = "https://t.me/debokiyy";
 
 const sb = window.supabase
   ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY)
@@ -13,39 +13,33 @@ const sb = window.supabase
 
 // 2. КОНСТАНТЫ ИГРОВОГО БАЛАНСА
 const CHEST_CONFIG = {
-  MAX_COUNT: 25,          // Не больше 25 сундуков на зону 3 км
-  ZONE_RADIUS_M: 3000,    // Радиус зоны 3 км
-  MIN_PLAYER_DIST_M: 150, // Не ближе 150 м от игрока
-  MIN_PAIR_DIST_M: 220,   // Антислипание между сундуками
-  PICKUP_RADIUS_M: 28     // Радиус подбора
+  MAX_COUNT: 25,
+  ZONE_RADIUS_M: 3000,
+  MIN_PLAYER_DIST_M: 150,
+  MIN_PAIR_DIST_M: 220,
+  PICKUP_RADIUS_M: 28
 };
 
+// Шансы: 90% обычный, 5% редкий, 3% эпический, 1.98% легендарный, 0.02% мифический
 const CHEST_META = {
-  common: { title: "Обычный сундук", chance: "60.5%", xp: 150 },
-  rare: { title: "Редкий сундук", chance: "20%", xp: 300 },
-  epic: { title: "Эпический сундук", chance: "9.5%", xp: 600 },
-  legendary: { title: "Легендарный сундук", chance: "9.98%", xp: 1200 },
+  common: { title: "Обычный сундук", chance: "90%", xp: 150 },
+  rare: { title: "Редкий сундук", chance: "5%", xp: 300 },
+  epic: { title: "Эпический сундук", chance: "3%", xp: 600 },
+  legendary: { title: "Легендарный сундук", chance: "1.98%", xp: 1200 },
   mythic: { title: "Мифический сундук", chance: "0.02%", xp: 2500 }
 };
 
 const GPS_GUARD = {
-  MAX_START_ACCURACY_M: 150, // Игнорировать мусорный фикс при старте (>150 м)
-  MAX_JUMP_KM: 50,           // Блокировать телепорты (>50 км)
-  GLITCH_SEGMENT_M: 450      // Порог прострела при очистке истории трека
+  MAX_START_ACCURACY_M: 65, // Ждём точный спутниковый фикс перед спавном сундуков
+  MAX_STEP_DIST_M: 140,     // Разрыв трека при телепорте (без прямой линии через полгорода)
+  GLITCH_SEGMENT_M: 450
 };
-
-const OVERPASS_MIRRORS = [
-  "https://overpass-api.de/api/interpreter",
-  "https://overpass.kumi.systems/api/interpreter",
-  "https://maps.mail.ru/osm/tools/overpass/api/interpreter"
-];
 
 const OSRM_MIRRORS = [
   "https://router.project-osrm.org/route/v1/foot",
   "https://routing.openstreetmap.de/routed-foot/route/v1/foot"
 ];
 
-// SVG-иконка настоящего сундука с золотым замком
 function getChestSvg(rarity) {
   const trimColors = {
     common: "#cbd5e1",
@@ -73,7 +67,7 @@ function getChestSvg(rarity) {
   `;
 }
 
-// 3. ГЕНЕРАЦИЯ 45 СТИЛЕЙ (10+10+10+10+5)
+// 3. ГЕНЕРАЦИЯ 45 СТИЛЕЙ
 const STYLE_CATALOG = (() => {
   const defs = [
     { rarity: "common", names: ["Изумрудный стандарт", "Сталь мегаполиса", "Утренний туман", "Хвойный след", "Песчаный двор", "Графит", "Мятный бриз", "Олива", "Серебряный контур", "Ночной асфальт"], colors: ["#10b981", "#64748b", "#94a3b8", "#22c55e", "#eab308", "#475569", "#2dd4bf", "#84cc16", "#cbd5e1", "#38bdf8"] },
@@ -98,13 +92,15 @@ const STYLE_CATALOG = (() => {
   return list;
 })();
 
-// 4. СОСТОЯНИЕ ИГРОКА (БЕЗ ЗАХАРДКОЖЕННОГО РАЙОНА ПРИ СТАРТЕ)
+// 4. СОСТОЯНИЕ ИГРОКА
 const DEFAULT_STATE = {
   username: "Гость",
   isAdmin: false,
   isPro: false,
   proUntil: null,
   proForever: false,
+  anonymousMode: false,
+  powerSaveMode: false,
   xp: 0,
   totalKm: 0,
   todayKm: 0,
@@ -127,6 +123,13 @@ const DEFAULT_STATE = {
   layers: {
     fog: true,
     chests: true,
+    chestRarities: {
+      common: true,
+      rare: true,
+      epic: true,
+      legendary: true,
+      mythic: true
+    },
     track: true,
     buildings: true,
     notes: true
@@ -138,11 +141,12 @@ let state = loadLocalState();
 let map, playerMarker, trackPolyline, fogOverlayLayer, chestsLayer, notesLayer, navRouteLine;
 let hasInitialFix = false;
 let currentPos = null;
-let currentWalkKm = 0;
 let activeNavTarget = null;
 let selectedChestForModal = null;
 let selectedProPlan = { plan: "3 месяца", price: 130 };
 let activeRarityTab = "common";
+let wakeLockSentinel = null;
+let gpsWatchId = null;
 
 // 5. ВСПОМОГАТЕЛЬНЫЕ ФУНКЦИИ ПРОГРЕССА И PRO
 function isProActive() {
@@ -155,7 +159,6 @@ function getMaxFreezes() {
   return isProActive() ? 3 : 2;
 }
 
-// Прогрессивная шкала уровней: 1->2 = 2500 XP, каждый следующий +750 XP
 function getXpForLevel(lvl) {
   return 2500 + (lvl - 1) * 750;
 }
@@ -196,7 +199,11 @@ function showToast(msg) {
 }
 
 function saveLocalState() {
-  localStorage.setItem("scoutmap_v1_state", JSON.stringify(state));
+  try {
+    localStorage.setItem("scoutmap_v1_state", JSON.stringify(state));
+  } catch {
+    // Игнорируем переполнение хранилища
+  }
 }
 
 function loadLocalState() {
@@ -204,10 +211,15 @@ function loadLocalState() {
     const raw = localStorage.getItem("scoutmap_v1_state");
     if (!raw) return structuredClone(DEFAULT_STATE);
     const parsed = JSON.parse(raw);
+    const mergedLayers = { ...DEFAULT_STATE.layers, ...(parsed.layers || {}) };
+    mergedLayers.chestRarities = {
+      ...DEFAULT_STATE.layers.chestRarities,
+      ...(parsed.layers?.chestRarities || {})
+    };
     return {
       ...structuredClone(DEFAULT_STATE),
       ...parsed,
-      layers: { ...DEFAULT_STATE.layers, ...(parsed.layers || {}) },
+      layers: mergedLayers,
       styleShards: { ...DEFAULT_STATE.styleShards, ...(parsed.styleShards || {}) }
     };
   } catch {
@@ -215,7 +227,30 @@ function loadLocalState() {
   }
 }
 
-// 6. ПРИОРИТЕТ СЕРВЕРОВ ДЛЯ PRO (ПАРАЛЛЕЛЬНЫЙ ОПРОС ЗЕРКАЛ)
+// 6. SCREEN WAKE LOCK (ЗАЩИТА ОТ ЗАСЫПАНИЯ ЭКРАНА ВО ВРЕМЯ ПРОГУЛКИ)
+async function requestWakeLock() {
+  try {
+    if ("wakeLock" in navigator && !wakeLockSentinel) {
+      wakeLockSentinel = await navigator.wakeLock.request("screen");
+      wakeLockSentinel.addEventListener("release", () => {
+        wakeLockSentinel = null;
+      });
+    }
+  } catch {
+    // Устройство не разрешило Wake Lock
+  }
+}
+
+document.addEventListener("visibilitychange", () => {
+  saveLocalState();
+  if (document.visibilityState === "visible") {
+    requestWakeLock();
+  }
+});
+
+window.addEventListener("pagehide", saveLocalState);
+
+// 7. ПРИОРИТЕТ СЕРВЕРОВ ДЛЯ PRO
 async function fetchWithServerPriority(urls, options = {}) {
   if (isProActive() && urls.length > 1) {
     const controllers = urls.map(() => new AbortController());
@@ -245,17 +280,17 @@ async function fetchWithServerPriority(urls, options = {}) {
   throw new Error("Серверы временно недоступны");
 }
 
-// 7. ИНИЦИАЛИЗАЦИЯ КАРТЫ (ТЁМНЫЙ OPENSTREETMAP БЕЗ API KEY REQUIRED И БЕЗ ЛИАНОЗОВО)
+// 8. ИНИЦИАЛИЗАЦИЯ КАРТЫ (СТАРТ ТОЧНО НА ПОСЛЕДНЕЙ ПОЗИЦИИ ПЕРЕД ВЫХОДОМ)
 function initMap() {
   const hasSavedPos = Boolean(state.lastValidPos);
   const startCenter = hasSavedPos
     ? [state.lastValidPos.lat, state.lastValidPos.lng]
-    : [55.7558, 37.6173]; // Нейтральный центр Москвы до получения GPS
+    : [55.7558, 37.6173];
 
   map = L.map("map", {
     zoomControl: false,
     attributionControl: false
-  }).setView(startCenter, hasSavedPos ? 15 : 11);
+  }).setView(startCenter, hasSavedPos ? 16 : 11);
 
   L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
@@ -267,10 +302,12 @@ function initMap() {
   notesLayer = L.layerGroup().addTo(map);
 
   const activeStyle = STYLE_CATALOG.find(s => s.id === state.equippedStyle) || STYLE_CATALOG[0];
-  trackPolyline = L.polyline(
-    state.trackPoints.map(p => [p.lat, p.lng]),
-    { color: activeStyle.color, weight: 5, opacity: 0.9 }
-  ).addTo(map);
+  trackPolyline = L.polyline([], {
+    color: activeStyle.color,
+    weight: 5,
+    opacity: 0.9
+  }).addTo(map);
+  rebuildTrackPolylines();
 
   playerMarker = L.circleMarker(startCenter, {
     radius: 8,
@@ -279,6 +316,10 @@ function initMap() {
     weight: 3,
     fillOpacity: hasSavedPos ? 1 : 0
   }).addTo(map);
+
+  if (hasSavedPos) {
+    currentPos = { ...state.lastValidPos };
+  }
 
   map.on("click", e => {
     if (activeNavTarget === "AWAITING_MAP_CLICK") {
@@ -290,63 +331,95 @@ function initMap() {
   startGpsWatcher();
 }
 
-// 8. ЗАЩИТА ОТ ДАЛЬНИХ GPS-ПРЫЖКОВ
+// Отрисовка трека с разрывами (чтобы после телепорта не было прямых линий через весь город)
+function rebuildTrackPolylines() {
+  const segments = [];
+  let currentSeg = [];
+
+  for (let i = 0; i < state.trackPoints.length; i++) {
+    const pt = state.trackPoints[i];
+    if (pt.gap && currentSeg.length > 0) {
+      segments.push(currentSeg);
+      currentSeg = [];
+    }
+    currentSeg.push([pt.lat, pt.lng]);
+  }
+  if (currentSeg.length > 0) segments.push(currentSeg);
+  trackPolyline.setLatLngs(segments);
+}
+
+// 9. GPS-ТРЕКЕР: ТЕЛЕПОРТ ПРИ ВХОДЕ НЕ СЧИТАЕТСЯ В КМ И НЕ ЧЕРТИТ ЛИНИЮ
 function startGpsWatcher() {
   if (!("geolocation" in navigator)) {
     showToast("GPS не поддерживается устройством");
     return;
   }
+  if (gpsWatchId !== null) {
+    navigator.geolocation.clearWatch(gpsWatchId);
+  }
 
-  navigator.geolocation.watchPosition(
+  const maxAgeMs = state.powerSaveMode ? 12000 : 3000;
+
+  gpsWatchId = navigator.geolocation.watchPosition(
     pos => {
       const { latitude: lat, longitude: lng, accuracy } = pos.coords;
       const dot = document.getElementById("gps-status-dot");
 
-      if (!hasInitialFix && accuracy > GPS_GUARD.MAX_START_ACCURACY_M) {
-        dot.classList.remove("ok");
+      // Первый фикс после открытия приложения: просто ставим игрока на реальную точку,
+      // НЕ рисуем линию от прошлой сессии и НЕ прибавляем км/XP
+      if (!hasInitialFix) {
+        if (accuracy > GPS_GUARD.MAX_START_ACCURACY_M) {
+          dot.classList.remove("ok");
+          return;
+        }
+        hasInitialFix = true;
+        dot.classList.add("ok");
+        currentPos = { lat, lng };
+        state.lastValidPos = { lat, lng };
+
+        // Помечаем новую точку как разрыв трека (gap: true), чтобы не тянуть линию из старого места
+        state.trackPoints.push({ lat, lng, ts: Date.now(), gap: true });
+        rebuildTrackPolylines();
+
+        playerMarker.setLatLng([lat, lng]);
+        playerMarker.setStyle({ fillOpacity: 1 });
+        map.setView([lat, lng], 16);
+
+        updateDistrictInfo(lat, lng);
+        ensureChestsAroundPlayer(lat, lng);
+        renderFogOverlay();
+        saveLocalState();
         return;
       }
 
-      if (state.lastValidPos) {
-        const jumpKm = haversineMeters(state.lastValidPos.lat, state.lastValidPos.lng, lat, lng) / 1000;
-        if (jumpKm > GPS_GUARD.MAX_JUMP_KM) {
-          dot.classList.remove("ok");
-          showToast(`⚠️ Отсечён GPS-прыжок (${Math.round(jumpKm)} км)`);
-          return;
-        }
-      }
-
       dot.classList.add("ok");
-      handleValidPosition(lat, lng);
+      handleContinuousPosition(lat, lng);
     },
     () => {
       document.getElementById("gps-status-dot").classList.remove("ok");
     },
-    { enableHighAccuracy: true, maximumAge: 3000, timeout: 15000 }
+    { enableHighAccuracy: !state.powerSaveMode, maximumAge: maxAgeMs, timeout: 15000 }
   );
 }
 
-function handleValidPosition(lat, lng) {
+function handleContinuousPosition(lat, lng) {
   currentPos = { lat, lng };
   playerMarker.setLatLng([lat, lng]);
-  playerMarker.setStyle({ fillOpacity: 1 });
-
-  if (!hasInitialFix) {
-    hasInitialFix = true;
-    map.setView([lat, lng], 16);
-    updateDistrictInfo(lat, lng);
-  }
 
   if (state.lastValidPos) {
     const distM = haversineMeters(state.lastValidPos.lat, state.lastValidPos.lng, lat, lng);
-    if (distM >= 4 && distM <= 180) {
+
+    if (distM > GPS_GUARD.MAX_STEP_DIST_M) {
+      // Резкий скачок (телепорт GPS): переносим маркер без накрутки км и с разрывом линии
+      state.trackPoints.push({ lat, lng, ts: Date.now(), gap: true });
+      rebuildTrackPolylines();
+    } else if (distM >= 4) {
       const addKm = distM / 1000;
       state.totalKm += addKm;
       state.todayKm += addKm;
-      currentWalkKm += addKm;
       state.xp += Math.round(distM * 0.5);
-      state.trackPoints.push({ lat, lng, ts: Date.now() });
-      trackPolyline.addLatLng([lat, lng]);
+      state.trackPoints.push({ lat, lng, ts: Date.now(), gap: false });
+      rebuildTrackPolylines();
       checkDailyStreakCompletion();
     }
   }
@@ -360,7 +433,7 @@ function handleValidPosition(lat, lng) {
   saveLocalState();
 }
 
-// 9. ОЧИСТКА СТАРЫХ GPS-ПРОСТРЕЛОВ И ПОЛНЫЙ СБРОС ТЕРРИТОРИИ
+// 10. ОЧИСТКА СТАРЫХ GPS-ПРОСТРЕЛОВ И ПОЛНЫЙ СБРОС ТЕРРИТОРИИ
 function cleanHistoricalGpsGlitches() {
   if (state.trackPoints.length < 2) {
     showToast("Прострелов в треке не найдено");
@@ -375,13 +448,14 @@ function cleanHistoricalGpsGlitches() {
     const d = haversineMeters(prev.lat, prev.lng, curr.lat, curr.lng);
     if (d > GPS_GUARD.GLITCH_SEGMENT_M) {
       removed++;
+      cleaned.push({ ...curr, gap: true });
     } else {
       cleaned.push(curr);
     }
   }
 
   state.trackPoints = cleaned;
-  trackPolyline.setLatLngs(cleaned.map(p => [p.lat, p.lng]));
+  rebuildTrackPolylines();
   renderFogOverlay();
   saveLocalState();
   showToast(`🧹 Очищено прострелов: ${removed}`);
@@ -403,7 +477,7 @@ function resetUserTerritory() {
   showToast("Территория полностью сброшена");
 }
 
-// 10. УМНЫЙ СПАВН СУНДУКОВ И КЛИКАБЕЛЬНОСТЬ
+// 11. УМНЫЙ СПАВН СУНДУКОВ (90% / 5% / 3% / 1.98% / 0.02%) И КЛИКАБЕЛЬНОСТЬ
 function ensureChestsAroundPlayer(lat, lng) {
   state.chests = state.chests.filter(
     c => haversineMeters(lat, lng, c.lat, c.lng) <= CHEST_CONFIG.ZONE_RADIUS_M + 500
@@ -440,12 +514,11 @@ function ensureChestsAroundPlayer(lat, lng) {
   renderChestsLayer();
 }
 
-// Точные шансы: 60.5% обычный, 20% редкий, 9.5% эпический, 9.98% легендарный, 0.02% мифический
 function rollChestRarity() {
   const r = Math.random() * 100;
-  if (r < 60.5) return "common";
-  if (r < 80.5) return "rare";
-  if (r < 90.0) return "epic";
+  if (r < 90.0) return "common";
+  if (r < 95.0) return "rare";
+  if (r < 98.0) return "epic";
   if (r < 99.98) return "legendary";
   return "mythic";
 }
@@ -526,7 +599,7 @@ function openChestReward(chest) {
   showToast(`✨ ${meta.title}: +${meta.xp} XP (${state.styleShards[chest.rarity]}/${needed} к стилю)`);
 }
 
-// 11. СТРИКИ, ЗАМОРОЗКИ (2 БЕЗ PRO / 3 С PRO) И ЭКСТРЕННОЕ ВОССТАНОВЛЕНИЕ
+// 12. СТРИКИ, ЗАМОРОЗКИ И ЭКСТРЕННОЕ ВОССТАНОВЛЕНИЕ
 function handleDailyRollover() {
   const today = new Date().toISOString().slice(0, 10);
   if (state.lastActiveDate === today) return;
@@ -588,7 +661,7 @@ function emergencyRestoreStreakPro() {
   showToast(`⚡ Стрик восстановлен до ${state.streak} дн.!`);
 }
 
-// 12. ОТРИСОВКА СЛОЁВ (КЛИКАБЕЛЬНЫЕ SVG-СУНДУКИ)
+// 13. ОТРИСОВКА СЛОЁВ (С РАЗДЕЛЬНЫМ ФИЛЬТРОМ РЕДКОСТИ СУНДУКОВ И ЭКОНОМИЕЙ ЭНЕРГИИ)
 function renderAllLayers() {
   renderFogOverlay();
   renderChestsLayer();
@@ -600,7 +673,11 @@ function renderChestsLayer() {
   chestsLayer.clearLayers();
   if (!state.layers.chests) return;
 
+  const rarityFlags = state.layers.chestRarities || {};
+
   for (const c of state.chests) {
+    if (rarityFlags[c.rarity] === false) continue;
+
     const icon = L.divIcon({
       className: "",
       html: `<div class="chest-marker ${c.rarity}">${getChestSvg(c.rarity)}</div>`,
@@ -620,7 +697,8 @@ function renderFogOverlay() {
   fogOverlayLayer.clearLayers();
   if (!state.layers.fog) return;
 
-  const step = Math.max(1, Math.floor(state.trackPoints.length / 250));
+  const maxCircles = state.powerSaveMode ? 90 : 250;
+  const step = Math.max(1, Math.floor(state.trackPoints.length / maxCircles));
   for (let i = 0; i < state.trackPoints.length; i += step) {
     const p = state.trackPoints[i];
     L.circle([p.lat, p.lng], {
@@ -641,7 +719,7 @@ function renderNotesLayer() {
   }
 }
 
-// 13. НАВИГАТОР С ВИБРО-ПОДСКАЗКАМИ НА ПОВОРОТАХ
+// 14. НАВИГАТОР
 async function startNavigationTo(destLat, destLng, label) {
   if (!currentPos) {
     showToast("Ожидаем GPS-позицию...");
@@ -710,7 +788,7 @@ function stopNavigation() {
   document.getElementById("nav-banner").classList.add("hidden");
 }
 
-// 14. ОПРЕДЕЛЕНИЕ РАЙОНА
+// 15. ОПРЕДЕЛЕНИЕ РАЙОНА
 async function updateDistrictInfo(lat, lng) {
   try {
     const res = await fetch(
@@ -726,13 +804,13 @@ async function updateDistrictInfo(lat, lng) {
   }
 }
 
-// 15. ОБНОВЛЕНИЕ ВСЕГО ИНТЕРФЕЙСА
+// 16. ОБНОВЛЕНИЕ ВСЕГО ИНТЕРФЕЙСА
 function updateHudUI() {
   const pro = isProActive();
   const lvlInfo = computeLevelInfo(state.xp);
   const maxF = getMaxFreezes();
 
-  document.getElementById("hud-username").textContent = state.username;
+  document.getElementById("hud-username").textContent = state.anonymousMode ? "🕵️ Аноним" : state.username;
 
   if (state.districtName) {
     document.getElementById("hud-district-sub").textContent = `${state.districtName} (±25м)`;
@@ -752,6 +830,12 @@ function updateHudUI() {
   document.getElementById("stat-buildings-district").textContent =
     `${state.buildingsCount} / ${state.districtPct.toFixed(1)}%`;
   document.getElementById("stat-level").textContent = `${lvlInfo.level} LVL`;
+
+  // Синхронизация тумблеров Анонимности и Экономии энергии в двух местах
+  document.getElementById("profile-anonymous-toggle").checked = Boolean(state.anonymousMode);
+  document.getElementById("toggle-anonymous-layer").checked = Boolean(state.anonymousMode);
+  document.getElementById("profile-powersave-toggle").checked = Boolean(state.powerSaveMode);
+  document.getElementById("toggle-power-save").checked = Boolean(state.powerSaveMode);
 
   document.getElementById("profile-lvl-title").textContent = `Уровень ${lvlInfo.level}`;
   document.getElementById("profile-xp-text").textContent =
@@ -838,7 +922,7 @@ function renderWalksHistory() {
     .join("");
 }
 
-// 16. SUPABASE: СИНХРОНИЗАЦИЯ, ДОСКА ПОЧЁТА И АДМИН-ИНСТРУМЕНТЫ
+// 17. SUPABASE: СИНХРОНИЗАЦИЯ, ТОП РАЗВЕДЧИКОВ И ДОСКА ПОЧЁТА
 async function syncStateToCloud() {
   if (!sb || state.username === "Гость") return;
   try {
@@ -849,6 +933,7 @@ async function syncStateToCloud() {
         total_km: state.totalKm,
         streak: state.streak,
         freezes: state.freezes,
+        is_anonymous: Boolean(state.anonymousMode),
         state_json: state,
         updated_at: new Date().toISOString()
       },
@@ -892,6 +977,7 @@ async function loginOrRegisterUser() {
         is_admin: state.isAdmin,
         xp: state.xp,
         total_km: state.totalKm,
+        is_anonymous: Boolean(state.anonymousMode),
         state_json: state
       });
     }
@@ -925,26 +1011,31 @@ async function loadHonorBoard() {
 async function loadLeaderboard() {
   const list = document.getElementById("leaderboard-list");
   if (!sb) {
-    list.innerHTML = `<div class="honor-row"><span>${state.username}</span><strong>${state.totalKm.toFixed(2)} км</strong></div>`;
+    list.innerHTML = `<div class="honor-row"><span>${state.anonymousMode ? "🕵️ Аноним" : state.username}</span><strong>${state.totalKm.toFixed(2)} км</strong></div>`;
     return;
   }
   const { data } = await sb
     .from("profiles")
-    .select("username, total_km, is_pro, pro_forever")
+    .select("username, total_km, is_pro, pro_forever, is_anonymous")
     .order("total_km", { ascending: false })
-    .limit(20);
+    .limit(25);
 
-  if (data) {
+  if (data && data.length) {
     list.innerHTML = data
-      .map(
-        (u, i) =>
-          `<div class="honor-row"><span>#${i + 1} ${u.pro_forever || u.is_pro ? "👑 " : ""}${u.username}</span><strong>${Number(u.total_km || 0).toFixed(2)} км</strong></div>`
-      )
+      .map((u, i) => {
+        const isSelf = u.username.toLowerCase() === state.username.toLowerCase();
+        const hidden = u.is_anonymous && !isSelf;
+        const displayName = hidden ? "🕵️ Скрытый разведчик" : u.username;
+        const crown = !hidden && (u.pro_forever || u.is_pro) ? "👑 " : "";
+        return `<div class="honor-row"><span>#${i + 1} ${crown}${displayName}</span><strong>${Number(u.total_km || 0).toFixed(2)} км</strong></div>`;
+      })
       .join("");
+  } else {
+    list.innerHTML = `<div class="muted-text small-desc">Рейтинг пока пуст</div>`;
   }
 }
 
-// 17. ПРИВЯЗКА СОБЫТИЙ ИНТЕРФЕЙСА
+// 18. ПРИВЯЗКА СОБЫТИЙ ИНТЕРФЕЙСА
 function updateProBuyLink() {
   const btn = document.getElementById("btn-buy-pro-tg");
   const text = encodeURIComponent(
@@ -954,6 +1045,23 @@ function updateProBuyLink() {
   btn.textContent = `Оформить «${selectedProPlan.plan} — ${selectedProPlan.price} ₽» в Telegram (@debokiyy)`;
 }
 
+function setAnonymousMode(enabled) {
+  state.anonymousMode = enabled;
+  saveLocalState();
+  updateHudUI();
+  syncStateToCloud();
+  showToast(enabled ? "🕵️ Анонимный режим включён" : "👁️ Профиль снова виден в топе");
+}
+
+function setPowerSaveMode(enabled) {
+  state.powerSaveMode = enabled;
+  saveLocalState();
+  updateHudUI();
+  renderFogOverlay();
+  startGpsWatcher();
+  showToast(enabled ? "🔋 Экономия энергии включена" : "⚡ Стандартный режим GPS");
+}
+
 function bindEvents() {
   document.querySelectorAll("[data-close]").forEach(btn => {
     btn.addEventListener("click", () => {
@@ -961,7 +1069,6 @@ function bindEvents() {
     });
   });
 
-  // Кнопка маршрута из карточки нажатого сундука
   document.getElementById("btn-chest-route").onclick = () => {
     if (!selectedChestForModal) return;
     const meta = CHEST_META[selectedChestForModal.rarity] || CHEST_META.common;
@@ -996,6 +1103,14 @@ function bindEvents() {
     loadLeaderboard();
     document.getElementById("modal-friends").classList.remove("hidden");
   };
+
+  document.getElementById("btn-refresh-top").onclick = loadLeaderboard;
+
+  // Анонимность и Экономия энергии (из профиля и из поповера)
+  document.getElementById("profile-anonymous-toggle").onchange = e => setAnonymousMode(e.target.checked);
+  document.getElementById("toggle-anonymous-layer").onchange = e => setAnonymousMode(e.target.checked);
+  document.getElementById("profile-powersave-toggle").onchange = e => setPowerSaveMode(e.target.checked);
+  document.getElementById("toggle-power-save").onchange = e => setPowerSaveMode(e.target.checked);
 
   document.getElementById("profile-streak-toggle").onclick = e => {
     if (e.target.id === "btn-pro-restore-streak") return;
@@ -1066,6 +1181,7 @@ function bindEvents() {
     }
   };
 
+  // Основные слои
   const layerMap = [
     ["toggle-fog", "fog"],
     ["toggle-chests", "chests"],
@@ -1078,8 +1194,23 @@ function bindEvents() {
     el.checked = state.layers[key];
     el.onchange = () => {
       state.layers[key] = el.checked;
+      if (key === "chests") {
+        document.getElementById("chest-subfilters").classList.toggle("hidden", !el.checked);
+      }
       saveLocalState();
       renderAllLayers();
+    };
+  });
+
+  // Раздельные тумблеры редкостей сундуков
+  const chestRarities = ["common", "rare", "epic", "legendary", "mythic"];
+  chestRarities.forEach(rar => {
+    const el = document.getElementById(`toggle-chest-${rar}`);
+    el.checked = state.layers.chestRarities[rar] !== false;
+    el.onchange = () => {
+      state.layers.chestRarities[rar] = el.checked;
+      saveLocalState();
+      renderChestsLayer();
     };
   });
 
@@ -1153,11 +1284,12 @@ function bindEvents() {
   };
 }
 
-// 18. ЗАПУСК ПРИЛОЖЕНИЯ
+// 19. ЗАПУСК ПРИЛОЖЕНИЯ
 window.addEventListener("DOMContentLoaded", () => {
   handleDailyRollover();
   initMap();
   bindEvents();
   updateHudUI();
+  requestWakeLock();
   setInterval(syncStateToCloud, isProActive() ? 20000 : 45000);
 });
