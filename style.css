@@ -5,11 +5,9 @@
   --accent: #10b981;
   --accent-glow: rgba(16, 185, 129, 0.35);
   --gold: #f59e0b;
-  --gold-soft: rgba(245, 158, 11, 0.18);
   --danger: #ef4444;
   --text-main: #f3f6fa;
   --text-muted: #8b9bb0;
-  --radius: 16px;
 }
 
 * {
@@ -37,7 +35,7 @@ html, body, #map {
   filter: invert(100%) hue-rotate(180deg) brightness(90%) contrast(94%);
 }
 
-/* ВЕРХНИЙ HUD — ЧИСТЫЙ И БЕЗ ПЕРЕПОЛНЕНИЯ ADM */
+/* ВЕРХНИЙ HUD */
 .hud-top {
   position: fixed;
   top: max(10px, env(safe-area-inset-top));
@@ -47,7 +45,7 @@ html, body, #map {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px;
   pointer-events: none;
 }
 
@@ -58,20 +56,20 @@ html, body, #map {
 .brand-pill {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 7px;
   background: var(--panel-bg);
   backdrop-filter: blur(14px);
   border: 1px solid var(--panel-border);
   border-radius: 999px;
-  padding: 6px 12px;
+  padding: 5px 10px;
   min-width: 0;
   flex: 1 1 auto;
-  max-width: 58%;
+  overflow: hidden;
 }
 
 .gps-dot {
-  width: 9px;
-  height: 9px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   background: var(--gold);
   flex-shrink: 0;
@@ -96,14 +94,14 @@ html, body, #map {
 }
 
 .brand-name {
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 800;
-  letter-spacing: 0.4px;
+  letter-spacing: 0.3px;
   white-space: nowrap;
 }
 
 .brand-ver {
-  font-size: 11px;
+  font-size: 10px;
   font-weight: 700;
   color: var(--accent);
   white-space: nowrap;
@@ -112,10 +110,10 @@ html, body, #map {
 .badge-adm {
   background: var(--gold);
   color: #111;
-  font-size: 9px;
+  font-size: 8px;
   font-weight: 900;
-  padding: 1px 5px;
-  border-radius: 5px;
+  padding: 1px 4px;
+  border-radius: 4px;
   line-height: 1.2;
   flex-shrink: 0;
 }
@@ -123,16 +121,16 @@ html, body, #map {
 .badge-pro {
   background: linear-gradient(135deg, #fbbf24, #d97706);
   color: #111;
-  font-size: 9px;
+  font-size: 8px;
   font-weight: 900;
-  padding: 1px 5px;
-  border-radius: 5px;
+  padding: 1px 4px;
+  border-radius: 4px;
   line-height: 1.2;
   flex-shrink: 0;
 }
 
 .brand-sub {
-  font-size: 11px;
+  font-size: 10px;
   color: var(--text-muted);
   white-space: nowrap;
   overflow: hidden;
@@ -142,19 +140,19 @@ html, body, #map {
 .hud-actions {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   flex-shrink: 0;
 }
 
 .icon-btn {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   border-radius: 50%;
   border: 1px solid var(--panel-border);
   background: var(--panel-bg);
   backdrop-filter: blur(14px);
   color: var(--text-main);
-  font-size: 15px;
+  font-size: 14px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -167,16 +165,16 @@ html, body, #map {
 }
 
 .profile-pill {
-  height: 34px;
-  padding: 0 11px;
+  height: 32px;
+  padding: 0 10px;
   border-radius: 999px;
   border: 1px solid var(--panel-border);
   background: var(--panel-bg);
   backdrop-filter: blur(14px);
   color: var(--text-main);
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
-  max-width: 86px;
+  max-width: 78px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -186,7 +184,7 @@ html, body, #map {
 /* ПЛАШКА РАЙОНА */
 .district-banner {
   position: fixed;
-  top: calc(max(10px, env(safe-area-inset-top)) + 48px);
+  top: calc(max(10px, env(safe-area-inset-top)) + 46px);
   left: 10px;
   z-index: 990;
   background: var(--panel-bg);
@@ -203,7 +201,7 @@ html, body, #map {
 
 .nav-banner {
   position: fixed;
-  top: calc(max(10px, env(safe-area-inset-top)) + 86px);
+  top: calc(max(10px, env(safe-area-inset-top)) + 84px);
   left: 10px;
   right: 10px;
   z-index: 995;
@@ -227,7 +225,7 @@ html, body, #map {
   color: #cbd5e1;
 }
 
-/* НИЖНИЙ HUD — КОМПАКТНЫЙ И РАЗГРУЖЕННЫЙ */
+/* НИЖНИЙ HUD */
 .hud-bottom {
   position: fixed;
   bottom: max(12px, env(safe-area-inset-bottom));
@@ -313,12 +311,14 @@ html, body, #map {
   box-shadow: 0 4px 14px var(--accent-glow);
 }
 
-/* ПОПОВЕР СЛОЁВ */
+/* ПОПОВЕР СЛОЁВ И ФИЛЬТРОВ СУНДУКОВ */
 .popover-panel {
   position: fixed;
-  top: calc(max(10px, env(safe-area-inset-top)) + 48px);
+  top: calc(max(10px, env(safe-area-inset-top)) + 46px);
   right: 10px;
-  width: 235px;
+  width: 245px;
+  max-height: 75vh;
+  overflow-y: auto;
   z-index: 1100;
   background: var(--panel-bg);
   backdrop-filter: blur(18px);
@@ -327,7 +327,7 @@ html, body, #map {
   padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
 }
 
 .popover-header {
@@ -338,13 +338,53 @@ html, body, #map {
   font-size: 13px;
 }
 
+.popover-divider {
+  border: none;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  margin: 2px 0;
+}
+
 .toggle-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 8px;
   font-size: 13px;
   cursor: pointer;
 }
+
+.toggle-row input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.chest-subfilters {
+  padding-left: 10px;
+  border-left: 2px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sub-row {
+  font-size: 12px;
+  color: #cbd5e1;
+}
+
+.dot-rarity {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 4px;
+}
+.dot-rarity.common { background: #9ca3af; }
+.dot-rarity.rare { background: #3b82f6; }
+.dot-rarity.epic { background: #a855f7; }
+.dot-rarity.legendary { background: #f59e0b; }
+.dot-rarity.mythic { background: #ef4444; }
 
 .row-inline {
   display: inline-flex;
@@ -372,12 +412,12 @@ html, body, #map {
   background: #fde047;
 }
 
-/* МОДАЛЬНЫЕ ОКНА */
+/* МОДАЛЬНЫЕ ОКНА — ЗАЩИТА ОТ СХЛОПЫВАНИЯ БЛОКОВ */
 .modal-backdrop {
   position: fixed;
   inset: 0;
   z-index: 2000;
-  background: rgba(5, 8, 12, 0.78);
+  background: rgba(5, 8, 12, 0.8);
   backdrop-filter: blur(8px);
   display: flex;
   align-items: flex-end;
@@ -397,6 +437,11 @@ html, body, #map {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+/* Ни один дочерний блок в модалках не сжимается по высоте */
+.modal-card > * {
+  flex-shrink: 0;
 }
 
 .modal-header {
@@ -425,11 +470,12 @@ html, body, #map {
   color: var(--text-main);
   font-size: 14px;
   cursor: pointer;
+  flex-shrink: 0;
 }
 
 .card-section {
-  background: rgba(255, 255, 255, 0.035);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 14px;
   padding: 12px;
   display: flex;
@@ -468,7 +514,6 @@ html, body, #map {
   transition: width 0.3s ease;
 }
 
-/* КАРТОЧКА СУНДУКА ПО КЛИКУ */
 .chest-modal-badge {
   width: 42px;
   height: 42px;
@@ -506,10 +551,11 @@ html, body, #map {
   display: flex;
   gap: 4px;
   overflow-x: auto;
+  padding-bottom: 2px;
 }
 
 .tab-btn {
-  padding: 5px 9px;
+  padding: 6px 10px;
   border-radius: 8px;
   border: 1px solid var(--panel-border);
   background: rgba(255, 255, 255, 0.04);
@@ -540,6 +586,7 @@ html, body, #map {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 6px;
   font-size: 12px;
   cursor: pointer;
 }
@@ -611,17 +658,18 @@ html, body, #map {
 }
 
 .pro-compare-table {
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 12px;
   overflow: hidden;
   font-size: 11px;
+  background: rgba(255, 255, 255, 0.03);
 }
 
 .compare-row {
   display: grid;
   grid-template-columns: 1.5fr 0.8fr 0.9fr;
-  padding: 7px 10px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  padding: 8px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
   align-items: center;
 }
 
@@ -630,7 +678,7 @@ html, body, #map {
 }
 
 .compare-head {
-  background: rgba(255, 255, 255, 0.05);
+  background: rgba(255, 255, 255, 0.07);
   font-weight: 800;
 }
 
@@ -654,13 +702,11 @@ html, body, #map {
   background: rgba(255, 255, 255, 0.04);
   text-align: center;
   cursor: pointer;
-  transition: transform 0.15s ease, border-color 0.15s ease;
 }
 
 .tariff-card.selected {
   border-color: #fbbf24;
   background: rgba(245, 158, 11, 0.16);
-  transform: translateY(-1px);
 }
 
 .tariff-forever {
@@ -745,14 +791,14 @@ html, body, #map {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 6px 8px;
+  padding: 7px 9px;
   border-radius: 8px;
-  background: rgba(0, 0, 0, 0.25);
+  background: rgba(0, 0, 0, 0.28);
   font-size: 12px;
 }
 
 /* ФОРМЫ И КНОПКИ */
-input, select {
+input[type="text"], input[type="password"], input[type="number"], select {
   width: 100%;
   padding: 9px 10px;
   border-radius: 10px;
@@ -773,7 +819,7 @@ input, select {
 }
 
 .btn-primary-sm, .btn-secondary-sm, .btn-danger-sm, .btn-pro-sm, .btn-pro-action, .btn-channel {
-  padding: 8px 12px;
+  padding: 9px 12px;
   border-radius: 10px;
   border: none;
   font-size: 12px;
@@ -844,7 +890,7 @@ input, select {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
 }
 
-/* НАСТОЯЩИЙ КЛИКАБЕЛЬНЫЙ SVG-СУНДУК НА КАРТЕ */
+/* КЛИКАБЕЛЬНЫЙ SVG-СУНДУК НА КАРТЕ */
 .chest-marker {
   width: 36px;
   height: 36px;
@@ -857,10 +903,6 @@ input, select {
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.65);
   cursor: pointer;
   pointer-events: auto;
-  transition: transform 0.15s ease;
-}
-.chest-marker:active {
-  transform: scale(0.92);
 }
 .chest-marker.common { border-color: #9ca3af; }
 .chest-marker.rare { border-color: #3b82f6; box-shadow: 0 0 10px rgba(59, 130, 246, 0.55); }
